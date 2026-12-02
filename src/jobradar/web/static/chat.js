@@ -64,16 +64,22 @@ async function sendMessage(text) {
     if (!completed) throw new Error("Соединение закрыто до завершения ответа.");
   } finally { reader.releaseLock(); }
 }
-let searchTimer = null, pollingSearch = false, displayedTaskId = null;
+let searchTimer = null, pollingSearch = false, displayedTaskId = null, renderedSummary = null;
 async function pollSearch() {
   if (pollingSearch) return;
   pollingSearch = true;
   clearTimeout(searchTimer);
+  let nextPollMs = 15000;
   try {
     const {task} = await api("/api/search-progress");
+    const taskChanged = displayedTaskId !== (task?.task_id || null);
     displayedTaskId=task?.task_id || null;
+    const active = task && ["pending","running"].includes(task.status);
+    nextPollMs = active ? 1000 : 15000;
     byId("search-panel").hidden = !task;
     byId("stop-search").disabled = !task || !["pending","running"].includes(task.status) || Boolean(task.execution?.stop_requested);
+    byId("stop-search").textContent = active && task.execution?.stop_requested ? "Останавливаем…" : "■ Остановить поиск";
+    byId("stop-search").title = active ? "Мягкая остановка; полученные результаты сохранятся" : "Поиск не запущен";
     if (task) {
       const collector=task.execution?.collector || {}, analysis=task.execution?.analysis || {};
       const labels={planning:"планирование",pending:"ожидает",running:"выполняется",completed:"завершён",failed:"ошибка",cancelled:"остановлен"};
@@ -82,14 +88,26 @@ async function pollSearch() {
         `DeepSeek: ${labels[analysis.state] || "ожидает"}, оценено ${task.counts.evaluated_count}.`;
       if (task.execution?.stop_requested && ["pending","running"].includes(task.status)) byId("search-progress-label").textContent += " Остановка принята; ждём завершения начатых операций.";
       if (collector.notice?.event === "source_action_required") byId("search-progress-label").textContent += " Откройте браузер HH.ru и завершите проверку или вход.";
-      byId("search-results").replaceChildren(messageNode({role:"assistant",content:task.summary}));
-    }
+      if (taskChanged || renderedSummary !== task.summary) {
+        byId("search-results").replaceChildren(messageNode({role:"assistant",content:task.summary}));
+        renderedSummary = task.summary;
+      }
+    } else { renderedSummary = null; }
   } catch (_) {
+    nextPollMs = 5000;
     if (!byId("search-panel").hidden) byId("search-progress-label").textContent = "Не удалось обновить состояние поиска; повторяем подключение…";
   } finally {
     pollingSearch = false;
-    searchTimer = setTimeout(pollSearch,1000);
+    searchTimer = setTimeout(pollSearch,document.hidden ? Math.max(nextPollMs,30000) : nextPollMs);
   }
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) pollSearch();
+});
+function showLatestMessage() {
+  const latest = messages.lastElementChild;
+  if (latest) latest.scrollIntoView({block:"end"});
+  else conversation.scrollTop = conversation.scrollHeight;
 }
 byId("stop-search").addEventListener("click",async () => {
   try {
@@ -164,7 +182,7 @@ async function refresh() {
   nextBefore = data.history.next_before;
   byId("older").hidden = !data.history.has_more;
   byId("empty").hidden = data.history.messages.length > 0 || data.history.has_more;
-  conversation.scrollTop = conversation.scrollHeight;
+  showLatestMessage();
   conversation.setAttribute("aria-busy", "false"); controls();
   pollSearch();
 }
@@ -174,7 +192,7 @@ form.addEventListener("submit", async event => {
   const text = input.value.trim(); busy = true; controls(); showError("");
   byId("empty").hidden = true;
   const pending = messageNode({role:"user", content:text}); pending.classList.add("pending");
-  messages.append(pending); conversation.scrollTop = conversation.scrollHeight;
+  messages.append(pending); showLatestMessage();
   try {
     await sendMessage(text);
     input.value = ""; input.style.height = "auto";

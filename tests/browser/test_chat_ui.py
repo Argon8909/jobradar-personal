@@ -67,6 +67,46 @@ class BrowserChatTests(unittest.TestCase):
             root.mkdir(parents=True,exist_ok=True)
             self.page.screenshot(path=str(root/name),full_page=True)
 
+    def test_completed_search_does_not_hide_new_chat_answer(self):
+        task = {"task_id": 77, "status": "cancelled", "execution": {},
+                "counts": {"evaluated_count": 91},
+                "summary": "Сохранённые результаты\n" + "Вакансия и подробное объяснение\n" * 180}
+        self.page.route("**/api/search-progress", lambda route: route.fulfill(json={"task": task}))
+        self.page.reload()
+        expect(self.page.locator("#search-results")).to_contain_text("Сохранённые результаты")
+        self.fake.responses += [intent(), answer("Ответ после остановки виден здесь.")]
+        self.page.locator("#message").fill("Обсудим мой опыт")
+        self.page.get_by_role("button", name="Отправить сообщение").click()
+        reply = self.page.locator("#messages .assistant .message-content").last
+        expect(reply).to_have_text("Ответ после остановки виден здесь.")
+        expect(self.page.locator("#message")).to_be_enabled()
+        self.page.wait_for_timeout(1200)
+        expect(reply).to_be_in_viewport()
+        for width, height in ((1440, 960), (390, 844)):
+            self.page.set_viewport_size({"width": width, "height": height})
+            stop = self.page.locator("#stop-search").bounding_box()
+            send = self.page.locator("#send").bounding_box()
+            self.assertGreaterEqual(stop["x"] - (send["x"] + send["width"]), 20)
+            expect(self.page.locator("#stop-search")).to_be_in_viewport()
+            self.assertTrue(self.page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
+    def test_idle_progress_backs_off_and_chat_refreshes_immediately(self):
+        requests = []
+        def progress(route):
+            requests.append(time.monotonic())
+            route.fulfill(json={"task": None})
+        self.page.route("**/api/search-progress", progress)
+        self.page.reload()
+        expect(self.page.locator("#message")).to_be_enabled()
+        self.page.wait_for_timeout(2300)
+        self.assertEqual(len(requests), 1)
+        self.fake.responses += [intent(), answer("Диалог доступен.")]
+        self.page.locator("#message").fill("Привет")
+        self.page.get_by_role("button", name="Отправить сообщение").click()
+        expect(self.page.locator("#messages")).to_contain_text("Диалог доступен.")
+        self.page.wait_for_timeout(100)
+        self.assertEqual(len(requests), 2)
+
     def test_create_profile_and_refresh_restore_state(self):
         self.screenshot("desktop-empty.png")
         args = {"profession":"Аналитик"}
