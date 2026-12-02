@@ -18,6 +18,9 @@ class Collector:
         self.done,self.stopped=threading.Event(),threading.Event()
         self.thread=threading.Thread(target=self._run,name=f'jobradar-collector-{task_id}',daemon=True)
         self.error=None
+        self.failure = None
+        self.query_number = None
+        self.stage = "collector"
         self.metrics=dict.fromkeys(('hh_discovered','hh_duplicates','hh_read','hh_saved','hh_incomplete','source_skipped'),0)
         self.coverage={'completed_queries':0,'source_complete':False,'hh_limit_reached':False}
         self.discovered,self.seen,self.read_keys=set(),set(),set()
@@ -34,7 +37,17 @@ class Collector:
 
     def _progress(self):
         self.lease.progress('collector',state=self.state,**self.metrics,**self.coverage,
-                            buffered=self.items.qsize(),notice=self.notice)
+                            buffered=self.items.qsize(),notice=self.notice,error=self.failure)
+
+    def _failed(self, error):
+        self.error = error
+        self.state = "failed"
+        self.failure = {"code": error.code, "stage": error.stage or self.stage,
+                        "query_number": self.query_number, "message": str(error)}
+        if error.exception_type:
+            self.failure["exception_type"] = error.exception_type
+        record("search", "collector_failed", task_id=self.task_id,
+               **{key: value for key, value in self.failure.items() if key != "message"})
 
     def _put(self,kind,value):
         while not self.stopped.is_set():
@@ -58,8 +71,9 @@ class Collector:
         self.state='running'
         try:
             self._progress()
-            for query in self.queries:
+            for self.query_number, query in enumerate(self.queries, start=1):
                 self._check()
+                self.stage = "source_search"
                 remaining=self.service.settings.values['search']['max_source_vacancies']-len(self.discovered)
                 if remaining<=0:break
                 source=self.service.sources[query['source']]
@@ -102,12 +116,14 @@ class Collector:
                             self.metrics['hh_duplicates']+=1;self._progress();continue
                         self.read_keys.add(key)
                         self.metrics['hh_read' if item.description else 'hh_incomplete']+=1
+                        self.stage = "source_persistence"
                         with self.service.database.transaction() as db:
                             self.lease.check_db(db)
                             self.manager._active(db)
                             vid=vacancies.upsert_raw(db,item)
                             tasks.attach(db,self.task_id,vid,'source')
                         self.metrics['hh_saved']+=1
+                        self.stage = "source_search"
                         self._progress()
                         self._put('vacancy',vid)
                         self._check()
@@ -119,12 +135,14 @@ class Collector:
             self.coverage['hh_limit_reached']=len(self.discovered)>=self.service.settings.values['search']['max_source_vacancies']
             self.coverage['source_complete']=self.coverage['completed_queries']==len(self.queries) and not self.coverage['hh_limit_reached']
             self.state='completed'
-        except (SourceError,SearchStop) as exc:
-            self.error=exc;self.state='cancelled' if exc.code=='USER_CANCELLED' else 'failed'
-        except Exception:
-            record('search','collector_failed',task_id=self.task_id)
-            self.error=SourceError('COLLECTOR_ERROR','Не удалось продолжить сбор источника.')
-            self.state='failed'
+        except SearchStop as exc:
+            self.error = exc
+            self.state = "cancelled" if exc.code in ("USER_CANCELLED", "EXECUTION_STOPPED") else "failed"
+        except SourceError as exc:
+            self._failed(exc)
+        except Exception as exc:
+            self._failed(SourceError("COLLECTOR_ERROR", "Не удалось продолжить сбор источника.",
+                                     exception_type=type(exc).__name__))
         finally:
             try:self._progress()
             except Exception:pass  # Lost ownership must not create an unhandled thread failure.

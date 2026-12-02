@@ -9,6 +9,7 @@ from jobradar.search.filters import preliminary_mismatch
 from jobradar.search.period import date_state, availability_observed
 from jobradar.search.availability import view_status
 from jobradar.search.suitability import CATEGORIES, MAIN, UNCERTAIN, UNSUITABLE, category, category_known
+from jobradar.search.locality import city_match
 
 
 def create_task(db, state, goal, target_count):
@@ -37,11 +38,12 @@ def attach(db, task_id, vacancy_id, origin):
 
 def counts(db, task_id, state):
     found = db.execute("SELECT count(*) FROM task_vacancies WHERE task_id=?",(task_id,)).fetchone()[0]
-    evaluated = db.execute("SELECT count(*) FROM task_vacancies tv JOIN context_vacancies cv ON cv.vacancy_id=tv.vacancy_id "
+    assessments = db.execute("SELECT cv.decision FROM task_vacancies tv JOIN context_vacancies cv ON cv.vacancy_id=tv.vacancy_id "
                            "JOIN vacancy_cards c ON c.vacancy_id=tv.vacancy_id JOIN vacancies v ON v.id=tv.vacancy_id "
                            "WHERE tv.task_id=? AND cv.context_id=? AND cv.profile_revision=? AND cv.criteria_revision=? "
                            "AND c.source_hash=v.content_hash AND c.extraction_version=1",
-                           (task_id,state["active_context_id"],state["profile"]["revision"],state["context"]["criteria_revision"])).fetchone()[0]
+                           (task_id,state["active_context_id"],state["profile"]["revision"],state["context"]["criteria_revision"]))
+    evaluated = sum(category_known(row) for row in map(dict, assessments))
     return {"found_count":found,"evaluated_count":evaluated}
 
 
@@ -63,7 +65,7 @@ def task(db, context_id, task_id=None):
 
 
 def assessment_current(vacancy, card, assessment, state):
-    return bool(vacancies.card_current(vacancy,card) and assessment and assessment["profile_revision"] == state["profile"]["revision"]
+    return bool(vacancies.card_current(vacancy,card) and category_known(assessment) and assessment["profile_revision"] == state["profile"]["revision"]
                 and assessment["criteria_revision"] == state["context"]["criteria_revision"])
 
 
@@ -80,10 +82,16 @@ def vacancy_view(db, vacancy_id, state, *, details=False, availability_ttl=300):
             "status":vacancy["status"],"published_at":vacancy["published_at"],
             "last_checked_at":vacancy["last_checked_at"],
             "availability":availability,"availability_warning":warning,
-            "summary":card.get("summary") if card else None,"assessment":assessment,
+            "summary":card.get("summary") if card else None,"area":card.get("area") if card else None,
+            "assessment":assessment,
             "assessment_is_current":assessment_current(vacancy,card,assessment,state),
             "source_checked_at":vacancy["fetched_at"]}
     if details:
+        geography = city_match(state["context"]["criteria"], card if vacancies.card_current(vacancy,card) else None, vacancy)
+        if geography == "conflict":
+            view["geography_warning"] = "Место работы находится за пределами выбранных городов."
+        elif geography == "unknown":
+            view["geography_warning"] = "Место работы в выбранных городах не подтверждено."
         view.update(description=vacancy["description"],card=card,tags=vacancies.get_tags(db,vacancy_id),source_text_untrusted=True)
     return view
 
@@ -99,6 +107,7 @@ def results(db, state, task_id=None, limit=20, *, availability_ttl=300):
         "ORDER BY (cv.profile_revision=? AND cv.criteria_revision=?) DESC,cv.relevance_score DESC,tv.vacancy_id",
         (state["active_context_id"],current["id"],state["profile"]["revision"],state["context"]["criteria_revision"]))]
     eligible = []
+    unknown_geography = set()
     age_excluded, unknown_dates, unconfirmed = 0,0,0
     for vid in ids:
         raw, card = vacancies.get_raw(db,vid), vacancies.get_card(db,vid)
@@ -106,8 +115,12 @@ def results(db, state, task_id=None, limit=20, *, availability_ttl=300):
         age_excluded += int(age == "excluded" and raw["status"] not in ("closed","archived"))
         unknown_dates += int(age == "unknown")
         unconfirmed += int(raw["status"] not in ("closed","archived") and not availability_observed(raw,period,current["completed_at"]))
-        if not preliminary_mismatch(raw,state["context"]["criteria"],card if vacancies.card_current(raw,card) else None,period,state["profile"]["profile_data"].get("profession")):
+        current_card = card if vacancies.card_current(raw,card) else None
+        criteria = state["context"]["criteria"]
+        if not preliminary_mismatch(raw,criteria,current_card,period,state["profile"]["profile_data"].get("profession")):
             eligible.append(vid)
+            if city_match(criteria,current_card,raw) == "unknown":
+                unknown_geography.add(vid)
     views = [vacancy_view(db,vid,state,availability_ttl=availability_ttl) for vid in eligible]
     for view in views:
         if not view["availability_warning"] and availability_observed(view,period,current["completed_at"]):
@@ -115,17 +128,26 @@ def results(db, state, task_id=None, limit=20, *, availability_ttl=300):
     evaluated = [view for view in views if view["assessment_is_current"]]
     category_counts = {label:0 for label in CATEGORIES}
     for view in evaluated:
+        if (view["vacancy_id"] in unknown_geography
+                and view["assessment"]["category"] != UNSUITABLE):
+            view["geography_warning"] = "Место работы в выбранных городах не подтверждено."
+            view["assessment"]["category"] = UNCERTAIN
         category_counts[view["assessment"]["category"]] += 1
     visible = [view for view in evaluated if view["assessment"]["category"] in MAIN]
     uncertain = [view for view in evaluated if view["assessment"]["category"] == UNCERTAIN]
     unassessed = [{"vacancy_id":view["vacancy_id"],"title":view["title"],"url":view["url"],
-                   "state":"stale" if view["assessment"] else "missing"} for view in views if not view["assessment_is_current"]]
+                   "state":"stale" if view["assessment"] else "missing",
+                   **({"reason":"Требуется переоценка: сохранённая категория устарела."}
+                      if view["assessment"] and not view["assessment"]["category_is_known"] else {})}
+                  for view in views if not view["assessment_is_current"]]
     return {"execution":execution,"publication_period":period,"eligibility_counts":{"age_excluded":age_excluded,
-            "unknown_publication_date":unknown_dates,"availability_unconfirmed":unconfirmed},"task_id":current["id"],"status":current["state"],"target_count":current["target_count"],"is_partial":bool(current["is_partial"]),
+            "unknown_publication_date":unknown_dates,"availability_unconfirmed":unconfirmed,
+            "geography_unconfirmed":len(unknown_geography)},"task_id":current["id"],"status":current["state"],"target_count":current["target_count"],"is_partial":bool(current["is_partial"]),
             "filtered_count":len(ids)-len(eligible),"result_count":len(visible),
             "category_counts":category_counts,"uncertain_count":len(uncertain),"uncertain_vacancies":uncertain[:limit],
             "unsuitable_count":category_counts[UNSUITABLE],"unassessed_count":len(unassessed),"unassessed":unassessed,
             "stop_reason":current["stop_reason"],"vacancies":visible[:limit],
+            "eligible_evaluated_count":len(evaluated),
             "counts":counts(db,current["id"],state)}
 
 

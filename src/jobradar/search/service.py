@@ -15,6 +15,7 @@ from jobradar.storage import search as tasks, vacancies, execution
 from jobradar.storage.profiles import now
 from .budget import SearchStop, TaskBudget
 from .filters import hard_mismatch, preliminary_mismatch, candidate_priority
+from .locality import city_label, normalize_place, REMOTE
 from .trace import TaskTrace, attach_diagnostics, context_snapshot
 from .period import resolve_period, date_state, period_label, availability_observed
 from .suitability import UNSUITABLE
@@ -151,13 +152,13 @@ class SearchService:
                         return
                     trace.count("analysis_attempts")
                     result = analyzer.extract(raw,state)
-                    tags, uncertain = resolver.resolve(result["tags"])
-                    if uncertain:
-                        result["card"]["structured_data"].setdefault("uncertainties",[]).extend(uncertain)
-                    mismatch = hard_mismatch(result["card"],state["context"]["criteria"])
+                    mismatch = hard_mismatch(result["card"],state["context"]["criteria"],raw=raw)
                     if mismatch:
                         result["assessment"] = {"decision":UNSUITABLE,"reasoning":mismatch,"relevance_score":None}
                         reject(vacancy_id,mismatch)
+                    tags, uncertain = resolver.resolve(result["tags"],allow_llm=not mismatch)
+                    if uncertain:
+                        result["card"]["structured_data"].setdefault("uncertainties",[]).extend(uncertain)
                     self._valid_state(manager,state)
                     with self.database.transaction() as db:
                         lease.check_db(db)
@@ -200,7 +201,8 @@ class SearchService:
             lease.progress("analysis",state="running",evaluated_count=evaluated,llm_calls=budget.calls,
                            analysis_attempts=trace.data["metrics"]["analysis_attempts"],
                            analysis_succeeded=trace.data["metrics"]["analysis_succeeded"],
-                           analysis_failed=trace.data["metrics"]["analysis_failed"])
+                           analysis_failed=trace.data["metrics"]["analysis_failed"],
+                           cache_hits=trace.data["metrics"]["cache_hits"],reassessments=trace.data["metrics"]["reassessments"])
             return {"event":"search_progress","data":{"task_id":task_id,"evaluated_count":len(processed),
                      "collected_count":trace.data["metrics"]["hh_discovered"],"saved_count":trace.data["metrics"]["hh_saved"]}}
 
@@ -238,6 +240,12 @@ class SearchService:
                                     {key:override[key] for key in ("unit","value")} if override else None)
             trace.data["publication_period"] = period
             plan = output["search_queries"]
+            locations = state["context"]["criteria"].get("locations") or []
+            if any(normalize_place(name) not in REMOTE for name in locations) and not any(
+                    city_label(name) for name in locations):
+                issue("GEOGRAPHY_SCOPE_UNSPECIFIED",
+                      "Для строгого сопоставления по конкретному городу сохраните его как «г. Название».",
+                      "geography")
             plan["publication_period"] = period
             trace.data["search_plan"] = plan
             coverage["planned_queries"] = len(plan["queries"])
@@ -306,7 +314,8 @@ class SearchService:
             elif exc.code == "AREA_UNSUPPORTED":
                 clarification = "Уточните конкретные страны или города поиска: один из регионов не удалось выбрать на HH.ru."
             reasons.append(exc.code + ": " + str(exc))
-            issue(exc.code,str(exc),"search","info" if exc.code=="USER_CANCELLED" else "error")
+            if not (collector and exc is collector.error and collector.failure):
+                issue(exc.code,str(exc),"search","info" if exc.code=="USER_CANCELLED" else "error")
         except LLMError as exc:
             reasons.append(exc.code + ": " + str(exc))
             trace.issue(exc.diagnostic() if isinstance(exc,AnalysisError) else
@@ -321,6 +330,8 @@ class SearchService:
         finally:
             if collector:
                 collector.close()
+                if collector.failure:
+                    trace.issue({**collector.failure, "severity": "error"})
                 trace.data["metrics"].update(collector.metrics)
                 coverage.update(collector.coverage)
         reason = "; ".join(dict.fromkeys(reasons)) or None
@@ -337,7 +348,8 @@ class SearchService:
         lease.progress("analysis",state="failed" if failed else "completed",evaluated_count=final_counts["evaluated_count"],llm_calls=budget.calls,
                        analysis_attempts=trace.data["metrics"]["analysis_attempts"],
                        analysis_succeeded=trace.data["metrics"]["analysis_succeeded"],
-                       analysis_failed=trace.data["metrics"]["analysis_failed"])
+                       analysis_failed=trace.data["metrics"]["analysis_failed"],
+                       cache_hits=trace.data["metrics"]["cache_hits"],reassessments=trace.data["metrics"]["reassessments"])
         with self.database.transaction() as db:
             lease.check_db(db)
             execution.finish_owned(db,task_id,lease.owner,partial=bool(reason and useful),reason=reason,failed=failed)
@@ -394,6 +406,8 @@ class SearchService:
                 lines.append("Можно увеличить период поиска, если нужны дополнительные варианты.")
         if report.get("unassessed_count") or report["status"] == "failed":
             lines.append("Подробности доступны в отдельной панели диагностики.")
+        if report.get("unassessed_count"):
+            lines.append(f"Без актуальной оценки: {report['unassessed_count']}.")
         for index,item in enumerate(report["vacancies"],1):
             assessment = item["assessment"] or {}
             decision = assessment.get('category',assessment.get('decision','Не оценена'))
@@ -409,8 +423,8 @@ class SearchService:
             lines.append("Неопределённые — требуют уточнения, в цель не засчитаны:")
             for index,item in enumerate(report["uncertain_vacancies"],1):
                 lines.append(f"{index}. {item['title']} — Неопределённая")
-                if not item["assessment"].get("category_is_known",True):
-                    lines.append("Сохранённая оценка имеет нестандартную категорию; карточка не пересоздавалась.")
+                if item.get("geography_warning"):
+                    lines.append(item["geography_warning"])
                 lines.append(item["assessment"].get("reasoning","")[:500])
                 if item.get("availability_warning"):
                     lines.append(item["availability_warning"])
@@ -429,9 +443,13 @@ class SearchService:
         if item.get("summary"):lines.append(item["summary"])
         assessment=item.get("assessment") or {}
         if assessment:
-            lines.append("Сохранённая оценка пригодности: " + str(assessment.get("category",assessment.get("decision"))))
-            if not item.get("assessment_is_current"):lines.append("Оценка устарела.")
+            if item.get("assessment_is_current"):
+                lines.append("Сохранённая оценка пригодности: " + str(assessment.get("category",assessment.get("decision"))))
+            else:
+                lines.append("Сохранённая оценка устарела, требуется переоценка.")
             lines.append(assessment.get("reasoning", ""))
+        if item.get("geography_warning"):
+            lines.append(item["geography_warning"])
         if item.get("description"):
             lines.append(item["description"][:8000])
             if len(item["description"])>8000:lines.append("Полный текст объявления доступен по ссылке.")
@@ -476,12 +494,10 @@ class SearchService:
                     if trace:
                         trace.count("reassessments")
                     assessment = analyzer.assess(card,tags,state)
-                    mismatch = hard_mismatch(card,state["context"]["criteria"])
-                    if mismatch:
-                        assessment = {"decision":UNSUITABLE,"reasoning":mismatch,"relevance_score":None}
                     self._valid_state(manager,state)
                     with self.database.transaction() as db:
                         manager._active(db)
+                        self._unchanged_source(db,raw)
                         vacancies.save_assessment(db,vacancy_id,assessment,state)
                     yield {"event":"assessment_progress","data":{"message":"Обновляем оценки по текущим условиям","evaluated_count":index+1}}
             except (SearchStop,LLMError) as exc:

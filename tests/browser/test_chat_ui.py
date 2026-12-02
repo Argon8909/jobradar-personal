@@ -90,6 +90,54 @@ class BrowserChatTests(unittest.TestCase):
             expect(self.page.locator("#stop-search")).to_be_in_viewport()
             self.assertTrue(self.page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
 
+    def test_selected_search_result_survives_polling_until_selection_clears(self):
+        task = {"task_id": 77, "status": "running", "execution": {},
+                "counts": {"evaluated_count": 1}, "summary": "Первая версия результатов"}
+        self.page.route("**/api/search-progress", lambda route: route.fulfill(json={"task": task}))
+        self.page.reload()
+        result = self.page.locator("#search-results .message-content")
+        expect(result).to_have_text(task["summary"])
+        result.evaluate("(el) => getSelection().selectAllChildren(el)")
+        with self.page.expect_response("**/api/search-progress") as received:
+            task["summary"] = "Обновлённые результаты"
+        self.assertIn("Обновлённые результаты", received.value.text())
+        expect(result).to_have_text("Первая версия результатов")
+        self.assertEqual(self.page.evaluate("getSelection().toString()"), "Первая версия результатов")
+        expect(self.page.locator("#stop-search")).to_be_enabled()
+        self.page.evaluate("getSelection().removeAllRanges()")
+        expect(result).to_have_text(task["summary"])
+
+    def test_diagnostics_copies_json_and_keeps_selection_during_refresh(self):
+        report = {"task_id": 15, "status": "running", "unassessed_count": 0, "unassessed": [],
+                  "counts": {"found_count": 2, "evaluated_count": 1},
+                  "search_plan": {"queries": [{"text": "водитель", "areas": ["Славянск-на-Кубани"]}]}}
+        self.page.route("**/api/search-diagnostics/tasks", lambda route: route.fulfill(json={
+            "tasks": [{"id": 15, "state": "running", "created_at": "2026-12-02"}]}))
+        self.page.route("**/api/search-diagnostics", lambda route: route.fulfill(json=report))
+        self.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        self.page.goto(f"http://127.0.0.1:{self.server.server_port}/diagnostics")
+        self.page.get_by_role("button", name="Копировать JSON", exact=True).click()
+        expect(self.page.locator("#copy-status")).to_have_text("JSON скопирован.")
+        clipboard = self.page.evaluate("navigator.clipboard.readText()")
+        self.assertEqual(json.loads(clipboard), report)
+        self.page.get_by_role("button", name="Копировать план JSON").click()
+        expect(self.page.locator("#copy-status")).to_have_text("JSON скопирован.")
+        self.assertEqual(json.loads(self.page.evaluate("navigator.clipboard.readText()")), report["search_plan"])
+        plan = self.page.locator("#plan")
+        plan.evaluate("(el) => getSelection().selectAllChildren(el)")
+        selected = self.page.evaluate("getSelection().toString()")
+        report["search_plan"]["queries"][0]["text"] = "водитель-экспедитор"
+        self.page.wait_for_timeout(3200)
+        self.assertEqual(self.page.evaluate("getSelection().toString()"), selected)
+        self.page.evaluate("getSelection().removeAllRanges()")
+        expect(plan).to_contain_text("водитель-экспедитор")
+        self.page.evaluate("() => { navigator.clipboard.writeText = () => Promise.reject(new Error('denied')); }")
+        self.page.get_by_role("button", name="Копировать JSON", exact=True).click()
+        expect(self.page.get_by_role("dialog", name="Копирование JSON")).to_be_visible()
+        field = self.page.locator("#copy-text")
+        self.assertEqual(json.loads(field.input_value()), report)
+        self.assertTrue(field.evaluate("(el) => el.selectionStart === 0 && el.selectionEnd === el.value.length"))
+
     def test_idle_progress_backs_off_and_chat_refreshes_immediately(self):
         requests = []
         def progress(route):

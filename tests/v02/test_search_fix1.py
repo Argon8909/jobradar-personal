@@ -15,6 +15,8 @@ from jobradar.config import load_settings
 from jobradar.events import collect
 from jobradar.profiles import ProfileManager
 from jobradar.search.budget import TaskBudget
+from jobradar.search.filters import preliminary_mismatch
+from jobradar.search.locality import city_match
 from jobradar.search.professions import ProfessionRules, profession_rules
 from jobradar.search.service import SearchService
 from jobradar.search.suitability import CATEGORIES, SUITABLE, PROMISING, UNCERTAIN, UNSUITABLE
@@ -102,15 +104,102 @@ class SearchFixTests(unittest.TestCase):
         rendered=SearchService.render_report(result)
         self.assertIn('Неопределённые',rendered);self.assertNotIn('Не подходит',rendered)
 
-    def test_unknown_legacy_decision_is_separate_without_reextracting_card(self):
-        self.seed([('Водитель','Возможно, подходит',9),('Водитель','Не соответствует обязательным условиям',9)])
+    def test_unknown_legacy_decision_is_reassessed_without_reextracting_card(self):
+        state, old_task, ids = self.seed([('Водитель','Возможно, подходит',9),
+                                        ('Водитель','Не соответствует обязательным условиям',9)])
+        with self.db.connection() as db:
+            original_card = vacancies.get_card(db, ids[0])
+            previous = tasks.results(db, state, old_task)
+            self.assertEqual(previous['uncertain_count'], 0)
+            self.assertEqual(previous['unassessed'][0]['state'], 'stale')
+            self.assertEqual(previous['counts']['evaluated_count'], 1)
         result=self.run_search()
-        self.assertEqual(result['result_count'],0)
-        self.assertEqual(result['uncertain_count'],1)
-        self.assertFalse(result['uncertain_vacancies'][0]['assessment']['category_is_known'])
+        self.assertEqual(result['result_count'],1)
+        self.assertEqual(result['uncertain_count'],0)
         self.assertEqual(self.client.count('extract_and_assess'),0)
-        self.assertEqual(self.client.count('assessment_only'),0)
-        self.assertTrue(result['is_partial'])
+        self.assertEqual(self.client.count('assessment_only'),1)
+        self.assertFalse(result['is_partial'])
+        with self.db.connection() as db:
+            self.assertEqual(vacancies.get_card(db, ids[0]), original_card)
+        self.run_search()
+        self.assertEqual(self.client.count('assessment_only'),1)
+
+    def test_city_filters_cached_and_source_vacancies_and_preserves_old_cards(self):
+        self.manager.update_context({'locations':['г. Славянск‑на‑Кубани']}, authorized=True)
+        state, _, ids = self.seed([('Водитель','Частично соответствует',9),
+                                   ('Водитель',SUITABLE,8), ('Водитель',PROMISING,7)])
+        with self.db.transaction() as db:
+            for vid, area in zip(ids, ('г. Минск','г. Славянск‑на‑Кубани','Московская область')):
+                db.execute("UPDATE vacancy_cards SET area=?, work_format='office' WHERE vacancy_id=?", (area, vid))
+        self.source.items = [replace(raw("101", "Место работы: г. Омск\nНужен водитель."), title="Водитель")]
+        report = self.run_search()
+        self.assertEqual(self.source.requests[0]['areas'], ['Славянск-на-Кубани'])
+        self.assertEqual([v['vacancy_id'] for v in report['vacancies']], [ids[1]])
+        self.assertEqual([v['vacancy_id'] for v in report['uncertain_vacancies']], [ids[2]])
+        self.assertIn("не подтверждено", report['uncertain_vacancies'][0]['geography_warning'])
+        self.assertEqual(report['filtered_count'], 2)
+        self.assertEqual(self.client.count('assessment_only'), 0)
+        self.assertEqual(self.client.count('extract_and_assess'), 0)
+        with self.db.connection() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM vacancies').fetchone()[0], 4)
+            self.assertEqual(vacancies.get_assessment(db, state['active_context_id'], ids[0])['decision'],
+                             'Частично соответствует')
+
+    def test_city_comparison_keeps_broad_ambiguous_and_remote_cases(self):
+        office = {'area':'г. Минск', 'work_format':'office'}
+        self.assertIsNone(preliminary_mismatch({}, {'locations':['Беларусь']}, office))
+        self.assertEqual(city_match({'locations':['г. Славянск-на-Кубани', 'Беларусь']}, office), 'unknown')
+        self.assertEqual(city_match({'locations':['г. Минск', 'г. Брест']}, office), 'match')
+        self.assertEqual(city_match({'locations':['г. Орёл']}, {'area':'город: Орел'}), 'match')
+        self.assertEqual(city_match({'locations':['г. Москва']}, {'area':'г. Минск и г. Москва'}), 'unknown')
+        self.assertEqual(city_match({'locations':['г. Москва']}, {'area':'г. Минск или Москва'}), 'unknown')
+        remote_criteria = {'locations':['г. Москва'], 'work_formats':['remote','office']}
+        remote = {'area':'г. Минск', 'work_format':'remote'}
+        self.assertIsNone(preliminary_mismatch({}, remote_criteria, remote))
+        self.assertEqual(city_match(remote_criteria, remote), 'unknown')
+        self.assertIsNotNone(preliminary_mismatch({}, {'locations':['г. Москва']}, office))
+
+    def test_reassessment_with_no_remaining_budget_stays_out_of_results(self):
+        state, _, ids = self.seed([('Водитель', 'Частично соответствует', 9)])
+        options = copy.deepcopy(self.settings.values)
+        options['search']['max_llm_calls'] = 1  # Planner uses the only slot.
+        self.settings = replace(self.settings, values=options)
+        report = self.run_search()
+        self.assertEqual(report['result_count'], 0)
+        self.assertEqual(report['uncertain_count'], 0)
+        item = report['unassessed'][0]
+        self.assertEqual((item['vacancy_id'], item['state'], item['error_code']), (ids[0], 'stale', 'LLM_LIMIT'))
+        self.assertEqual(self.client.count('assessment_only'), 0)
+        with self.db.connection() as db:
+            old = vacancies.get_assessment(db, state['active_context_id'], ids[0])
+            self.assertEqual(old['decision'], 'Частично соответствует')
+
+    def test_foreign_city_extracted_by_model_overrides_positive_assessment_before_tag_calls(self):
+        self.manager.update_context({'locations':['г. Славянск-на-Кубани']}, authorized=True)
+        self.source.items = [replace(raw("101", "Работа в Минске. Нужен водитель, категория B."),
+                                     title="Водитель")]
+        with self.db.transaction() as db:
+            db.execute("INSERT INTO tags(category,canonical_name) VALUES ('license','C')")
+        original = self.client.complete
+
+        def complete(messages, **kwargs):
+            response = original(messages, **kwargs)
+            if json.loads(messages[1]['content'])['input'].get('mode') == 'extract_and_assess':
+                payload = json.loads(response['content'])
+                payload['card'].update(area='г. Минск', work_format='office')
+                response['content'] = json.dumps(payload)
+            return response
+
+        self.client.complete = complete
+        report = self.run_search()
+        self.assertEqual(self.client.count('extract_and_assess'), 1)
+        self.assertEqual(len(self.client.calls), 2)  # Planner and extraction.
+        self.assertEqual(report['filtered_count'], 1)
+        self.assertEqual(report['result_count'] + report['uncertain_count'], 0)
+        state = self.manager.get_state()
+        with self.db.connection() as db:
+            self.assertEqual(vacancies.get_card(db, 1)['area'], 'г. Минск')
+            self.assertEqual(vacancies.get_assessment(db, state['active_context_id'], 1)['decision'], UNSUITABLE)
 
     def test_goal_excludes_uncertain_and_unsuitable_in_real_pipeline(self):
         self.source.items=[replace(raw(str(i)),title=f'Водитель {i}') for i in range(4)]

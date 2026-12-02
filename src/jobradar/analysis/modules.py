@@ -13,6 +13,7 @@ from .contracts import ASSESSMENT, CARD, EXTRACTION, PLANNER_OUTPUT, RESOLUTION,
 from .errors import AnalysisError
 from .geography import change_intent
 from jobradar.search.budget import SearchStop
+from jobradar.search.locality import REMOTE, city_label, clean_place, normalize_place
 from jobradar.search.period import assessment_criteria, validate_period
 
 
@@ -114,9 +115,9 @@ class SearchPlanner:
             "context_id":state["active_context_id"],"saved_locations":criteria.get("locations",[]),
             "proposed_queries":[{"text":query["text"],"areas":query.get("areas",[])} for query in plan["queries"]],
             "geography_change":output.get("geography_change")})
-        remote = {"удалённо","удаленно","удалёнка","удаленка","remote","удалённая работа","удаленная работа"}
-        normalize = lambda names: {" ".join(name.split()).casefold() for name in names
-                                   if name.strip().casefold() not in remote}
+        def normalize(names):
+            return {normalize_place(city_label(name) or name) for name in names
+                    if normalize_place(name) not in REMOTE}
         change = output.get("geography_change")
         if change:
             if not change_intent(request,change,state["profile"]["profile_data"],criteria):
@@ -151,12 +152,17 @@ class SearchPlanner:
                 else:
                     resolved.append(name)
             locations = list(dict.fromkeys(resolved))
-            query["areas"] = [name for name in locations if name.strip().casefold() not in remote]
+            applied = [city_label(name) or clean_place(name) for name in locations
+                       if normalize_place(name) not in REMOTE]
+            by_name = {}
+            for name in applied:
+                by_name.setdefault(normalize_place(name), name)
+            query["areas"] = list(by_name.values())
             if normalize(proposed_areas) != normalize(query["areas"]):
                 self.llm.note("LOCATION_PLAN_CORRECTED","search_planner",
                     "Регионы предложения модели заменены действующей географией активного контекста.",
                     details={"proposed_areas":proposed_areas,"applied_areas":query["areas"]})
-            if len(query["areas"]) != len(locations):
+            if any(normalize_place(name) in REMOTE for name in locations):
                 self.llm.warn("LOCATION_IS_FORMAT","search_planner","Удалённая работа распознана как формат работы, а не география.")
             # Algorithm 1.0 selects only keywords and areas by default. The
             # adapter retains work_formats support for explicit future policies.
@@ -217,7 +223,7 @@ class TagResolver:
     def __init__(self, database, structured):
         self.database, self.llm = database, structured
 
-    def resolve(self, tags):
+    def resolve(self, tags, *, allow_llm=True):
         resolved, uncertainties = [], []
         for tag in tags:
             with self.database.connection() as db:
@@ -225,6 +231,9 @@ class TagResolver:
                 candidates = repository.tag_candidates(db,tag["category"],tag["name"])
             tag_id = exact["id"] if exact else None
             if not exact and candidates:
+                if not allow_llm:
+                    uncertainties.append("Один из тегов требует дополнительного сопоставления.")
+                    continue
                 try:
                     result = self.llm.call("tag_resolver",{"name":tag["name"],"category":tag["category"],
                                           "evidence":tag["evidence"],"candidates":candidates},RESOLUTION)

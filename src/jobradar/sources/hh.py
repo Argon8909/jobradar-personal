@@ -290,16 +290,29 @@ class HHAdapter:
         return self.areas[normalized]
 
     def controlled_search(self, query, *, before_operation, **options):
+        from jobradar.search.budget import SearchStop
+
         self._operations.before=before_operation
+        self._operations.stage = "browser_start"
         try:
             self._admit()
             yield from self.search(query,**options)
+        except SourceError as exc:
+            exc.stage = exc.stage or self._operations.stage
+            raise
+        except SearchStop:
+            raise
+        except Exception as exc:
+            raise SourceError("COLLECTOR_ERROR", "Сбор HH.ru прерван неожиданной ошибкой.",
+                              stage=self._operations.stage, exception_type=type(exc).__name__) from None
         finally:
             self._operations.before=None
+            self._operations.stage=None
 
     def search(self, query, *, limit, deadline, seen=None):
         task_seen = seen if seen is not None else set()
         with self._browser() as context:
+            self._operations.stage = "area_selection"
             areas = []
             for name in query.get("areas",[]):
                 areas.append((yield from self._area(context,name,deadline)))
@@ -308,6 +321,7 @@ class HHAdapter:
             count, query_seen = 0, set()
             page_number = 0
             while count < limit and time.monotonic() < deadline:
+                self._operations.stage = "search_results"
                 parameters = [("text",query["text"]),("items_on_page",20),("page",page_number)]
                 parameters += [("area",area) for area in areas]
                 parameters += [("work_format",FORMAT_IDS[value]) for value in query.get("filters",{}).get("work_formats",[])]
@@ -341,6 +355,7 @@ class HHAdapter:
                     task_seen.add(key)
                     count += 1
                     url = f"https://hh.ru/vacancy/{external_id}"
+                    self._operations.stage = "vacancy_details"
                     yield SourceEvent("source_discovered","SOURCE_DISCOVERED","Обнаружено объявление HH.ru.",external_id,url,"source_discovery")
                     try:
                         response = yield from self._navigate(detail_page,url,deadline)

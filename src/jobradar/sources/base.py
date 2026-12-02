@@ -5,9 +5,10 @@ from typing import Iterator, Protocol
 
 
 class SourceError(RuntimeError):
-    def __init__(self, code, message, *, retryable=False):
+    def __init__(self, code, message, *, retryable=False, stage=None, exception_type=None):
         super().__init__(message)
         self.code, self.retryable = code, retryable
+        self.stage, self.exception_type = stage, exception_type
 
 
 @dataclass(frozen=True)

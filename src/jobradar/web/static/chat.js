@@ -3,6 +3,35 @@ const byId = id => document.getElementById(id);
 const form = byId("chat-form"), input = byId("message"), send = byId("send");
 const conversation = byId("conversation"), messages = byId("messages");
 let csrf = null, busy = false, nextBefore = null, loadingOlder = false;
+let selectingText = false, deferredHistory = null, deferredSearch = null;
+
+function isReadingSelection() {
+  const selection = window.getSelection();
+  return selectingText || (selection && !selection.isCollapsed && selection.rangeCount > 0 &&
+    selection.getRangeAt(0).intersectsNode(conversation));
+}
+
+conversation.addEventListener("pointerdown", event => {
+  selectingText = !event.target.closest("button, a");
+});
+function resumeRendering() {
+  if (isReadingSelection()) return;
+  if (deferredHistory) {
+    updateHistory(deferredHistory, false);
+    deferredHistory = null;
+  }
+  if (deferredSearch) {
+    updateSearchPanel(deferredSearch.task);
+    deferredSearch = null;
+  }
+}
+for (const event of ["pointerup", "pointercancel"]) {
+  window.addEventListener(event, () => {
+    selectingText = false;
+    requestAnimationFrame(resumeRendering);
+  });
+}
+document.addEventListener("selectionchange", resumeRendering);
 
 async function api(url, options = {}) {
   const response = await fetch(url, {credentials: "same-origin", ...options});
@@ -38,9 +67,10 @@ async function sendMessage(text) {
         if (uncertain.length) text += "\n\nНеопределённые — в цель не засчитаны:\n" + uncertain.map(item => `${item.title} — Неопределённая\n${(item.assessment?.reasoning || "").slice(0,500)}\n${item.availability_warning || ""}\n${item.url || ""}`).join("\n\n");
         const node = messageNode({role:"assistant",content:text});
         node.dataset.searchPreview = data.task_id;
+        if (isReadingSelection()) return;
         if (old?.isConnected) old.replaceWith(node); else messages.append(node);
         previews.set(data.task_id,node);
-      } else { old?.remove(); previews.delete(data.task_id); }
+      } else if (!isReadingSelection()) { old?.remove(); previews.delete(data.task_id); }
     }
     if (event.event === "assessment_progress") byId("status").textContent = data.message;
     if (event.event === "source_action_required") byId("status").textContent = "Откройте окно HH.ru и завершите проверку или вход. Поиск ожидает вашего действия.";
@@ -50,7 +80,7 @@ async function sendMessage(text) {
       completed = true;
       if (data.error) throw new Error(data.answer);
       if (data.control) byId("search-control-status").textContent=data.answer;
-      previews.forEach(node => node.remove());
+      if (!isReadingSelection()) previews.forEach(node => node.remove());
     }
   }
   try {
@@ -65,6 +95,35 @@ async function sendMessage(text) {
   } finally { reader.releaseLock(); }
 }
 let searchTimer = null, pollingSearch = false, displayedTaskId = null, renderedSummary = null;
+let renderedTaskId = null;
+
+function updateSearchPanel(task) {
+  byId("search-panel").hidden = !task;
+  if (!task) {
+    renderedSummary = null;
+    renderedTaskId = null;
+    return;
+  }
+  const collector = task.execution?.collector || {};
+  const analysis = task.execution?.analysis || {};
+  const labels = {planning:"планирование",pending:"ожидает",running:"выполняется",completed:"завершён",failed:"ошибка",cancelled:"остановлен"};
+  let label = `Поиск #${task.task_id}: ${labels[task.status] || task.status}. ` +
+    `Collector: ${labels[collector.state] || "ожидает"}, сохранено ${collector.hh_saved || 0}. ` +
+    `DeepSeek: ${labels[analysis.state] || "ожидает"}, оценено ${task.counts.evaluated_count}.`;
+  if (task.execution?.analysis) {
+    label += ` Новых анализов: ${analysis.analysis_succeeded || 0}, попыток переоценки: ${analysis.reassessments || 0}, переиспользовано: ${analysis.cache_hits || 0}.`;
+  }
+  if (collector.error) label += ` Ошибка сбора: ${collector.error.code}. Подробности в диагностике.`;
+  if (task.execution?.stop_requested && ["pending","running"].includes(task.status)) label += " Остановка принята; ждём завершения начатых операций.";
+  if (collector.notice?.event === "source_action_required") label += " Откройте браузер HH.ru и завершите проверку или вход.";
+  const node = byId("search-progress-label");
+  if (node.textContent !== label) node.textContent = label;
+  if (renderedTaskId !== task.task_id || renderedSummary !== task.summary) {
+    byId("search-results").replaceChildren(messageNode({role:"assistant",content:task.summary}));
+    renderedSummary = task.summary;
+    renderedTaskId = task.task_id;
+  }
+}
 async function pollSearch() {
   if (pollingSearch) return;
   pollingSearch = true;
@@ -72,30 +131,20 @@ async function pollSearch() {
   let nextPollMs = 15000;
   try {
     const {task} = await api("/api/search-progress");
-    const taskChanged = displayedTaskId !== (task?.task_id || null);
     displayedTaskId=task?.task_id || null;
     const active = task && ["pending","running"].includes(task.status);
     nextPollMs = active ? 1000 : 15000;
-    byId("search-panel").hidden = !task;
     byId("stop-search").disabled = !task || !["pending","running"].includes(task.status) || Boolean(task.execution?.stop_requested);
     byId("stop-search").textContent = active && task.execution?.stop_requested ? "Останавливаем…" : "■ Остановить поиск";
     byId("stop-search").title = active ? "Мягкая остановка; полученные результаты сохранятся" : "Поиск не запущен";
-    if (task) {
-      const collector=task.execution?.collector || {}, analysis=task.execution?.analysis || {};
-      const labels={planning:"планирование",pending:"ожидает",running:"выполняется",completed:"завершён",failed:"ошибка",cancelled:"остановлен"};
-      byId("search-progress-label").textContent = `Поиск #${task.task_id}: ${labels[task.status] || task.status}. ` +
-        `Collector: ${labels[collector.state] || "ожидает"}, сохранено ${collector.hh_saved || 0}. ` +
-        `DeepSeek: ${labels[analysis.state] || "ожидает"}, оценено ${task.counts.evaluated_count}.`;
-      if (task.execution?.stop_requested && ["pending","running"].includes(task.status)) byId("search-progress-label").textContent += " Остановка принята; ждём завершения начатых операций.";
-      if (collector.notice?.event === "source_action_required") byId("search-progress-label").textContent += " Откройте браузер HH.ru и завершите проверку или вход.";
-      if (taskChanged || renderedSummary !== task.summary) {
-        byId("search-results").replaceChildren(messageNode({role:"assistant",content:task.summary}));
-        renderedSummary = task.summary;
-      }
-    } else { renderedSummary = null; }
+    if (isReadingSelection()) deferredSearch = {task};
+    else {
+      deferredSearch = null;
+      updateSearchPanel(task);
+    }
   } catch (_) {
     nextPollMs = 5000;
-    if (!byId("search-panel").hidden) byId("search-progress-label").textContent = "Не удалось обновить состояние поиска; повторяем подключение…";
+    if (!isReadingSelection() && !byId("search-panel").hidden) byId("search-progress-label").textContent = "Не удалось обновить состояние поиска; повторяем подключение…";
   } finally {
     pollingSearch = false;
     searchTimer = setTimeout(pollSearch,document.hidden ? Math.max(nextPollMs,30000) : nextPollMs);
@@ -105,9 +154,17 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) pollSearch();
 });
 function showLatestMessage() {
+  if (isReadingSelection()) return;
   const latest = messages.lastElementChild;
-  if (latest) latest.scrollIntoView({block:"end"});
+  if (latest) latest.scrollIntoView({block:"end", behavior:"instant"});
   else conversation.scrollTop = conversation.scrollHeight;
+}
+function followsLatestMessage() {
+  const latest = messages.lastElementChild;
+  if (!latest) return true;
+  const edge = latest.getBoundingClientRect().bottom;
+  const viewport = conversation.getBoundingClientRect();
+  return edge >= viewport.top && edge <= viewport.bottom + 48;
 }
 byId("stop-search").addEventListener("click",async () => {
   try {
@@ -172,17 +229,37 @@ function profilesView(profiles) {
     container.append(group);
   }
 }
+function updateHistory(history, follow) {
+  const existing = new Map([...messages.querySelectorAll("[data-message-id]")]
+    .map(node => [Number(node.dataset.messageId), node]));
+  for (const node of messages.querySelectorAll(".pending, [data-search-preview]")) node.remove();
+  for (const message of history.messages) {
+    if (existing.has(message.id)) continue;
+    const later = [...existing.keys()].find(id => id > message.id);
+    messages.insertBefore(messageNode(message), existing.get(later) || null);
+  }
+  if (!existing.size) {
+    nextBefore = history.next_before;
+  } else if (existing.has(history.messages[0]?.id) &&
+             Number(messages.firstElementChild?.dataset.messageId) === history.messages[0].id) {
+    nextBefore = history.next_before;
+  }
+  byId("older").hidden = !nextBefore;
+  byId("empty").hidden = messages.childElementCount > 0 || !byId("older").hidden;
+  if (follow) showLatestMessage();
+}
+
 async function refresh() {
   const data = await api("/api/state");
   csrf = data.csrf_token;
   profilesView(data.profiles);
   byId("context-title").textContent = data.state.profession || "Общий диалог";
   byId("context-subtitle").textContent = data.state.context_name || "Обсудим ваш опыт и подходящую работу";
-  messages.replaceChildren(...data.history.messages.map(messageNode));
-  nextBefore = data.history.next_before;
-  byId("older").hidden = !data.history.has_more;
-  byId("empty").hidden = data.history.messages.length > 0 || data.history.has_more;
-  showLatestMessage();
+  if (isReadingSelection()) deferredHistory = data.history;
+  else {
+    deferredHistory = null;
+    updateHistory(data.history, followsLatestMessage());
+  }
   conversation.setAttribute("aria-busy", "false"); controls();
   pollSearch();
 }
@@ -200,7 +277,11 @@ form.addEventListener("submit", async event => {
   } catch (error) {
     pending.remove();
     showError(error.message + " Обновите историю перед повторной отправкой.");
-  } finally { busy = false; controls(); input.focus(); }
+  } finally {
+    busy = false;
+    controls();
+    if (!isReadingSelection()) input.focus({preventScroll:true});
+  }
 });
 input.addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {

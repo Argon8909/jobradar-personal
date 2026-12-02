@@ -165,7 +165,7 @@ def attach_diagnostics(report, trace):
         if matching:
             error = matching[-1]
             item.update(reason=error["message"],error_code=error["code"],stage=error.get("stage"),path=error.get("path"))
-        else:
+        elif "reason" not in item:
             item["reason"] = ("Сохранённая оценка устарела." if item["state"] == "stale" else
                               "Анализ не завершён. " + ("Задача остановлена: " + report["stop_reason"] if trace and report.get("stop_reason") else
                               "Подробная причина для этой записи не сохранена."))
@@ -211,6 +211,9 @@ def search_explanation(report):
         return " ".join(lines)
     if "filtered" in metrics:
         lines.append(f"Отфильтровано: {metrics['filtered']}; отложено: {metrics.get('deferred',0)}. Ранжирование само по себе вакансии не исключает.")
+        lines.append(f"Новых анализов завершено: {metrics.get('analysis_succeeded',0)}; "
+                     f"попыток переоценки: {metrics.get('reassessments',0)}; "
+                     f"использовано сохранённых оценок: {metrics.get('cache_hits',0)}.")
     plan = trace.get("search_plan") or report.get("search_plan") or {}
     if plan.get("queries"):
         lines.append("Запросы: " + "; ".join(q["text"] + (" — " + ", ".join(q["areas"]) if q.get("areas") else "") for q in plan["queries"]) + ".")

@@ -23,6 +23,8 @@ from jobradar.search import control
 from jobradar.search.budget import TaskBudget, SearchStop
 from jobradar.search.executor import TaskLease
 from jobradar.search.service import SearchService
+from jobradar.search.trace import TaskTrace
+from jobradar.sources.base import SourceError
 from jobradar.storage import Database, execution, search as tasks, vacancies
 from jobradar.tools.dispatcher import ToolDispatcher, canonical
 from jobradar.web.app import create_app
@@ -86,6 +88,25 @@ class StopTests(unittest.TestCase):
         self.assertEqual(len(self.client.calls),before);self.assertEqual(report['result_count'],1)
         self.assertIn('USER_CANCELLED',report['stop_reason'])
         self.assertIn('Остановлен пользователем',SearchService.render_report(report))
+
+    def test_collector_error_is_available_before_and_after_user_stop(self):
+        self.source.items = [raw("first"), SourceError("AREA_UNSUPPORTED", "Не удалось выбрать регион.",
+                                                       stage="area_selection")]
+        task = self.start()
+        self.assertTrue(self.client.entered.wait(5))
+        error = self.wait(lambda: self.runtime(task).get("collector", {}).get("error"))
+        self.assertEqual(error["code"], "AREA_UNSUPPORTED")
+        self.assertEqual(error["stage"], "area_selection")
+        self.assertEqual(error["query_number"], 1)
+        control.stop(self.manager)
+        self.client.release.set()
+        self.finished(task)
+        self.assertEqual(self.task(task)["state"], "cancelled")
+        self.assertIn("USER_CANCELLED", self.task(task)["stop_reason"])
+        self.assertEqual(self.runtime(task)["collector"]["error"], error)
+        trace = TaskTrace.load(self.db, task)
+        self.assertTrue(any(event["code"] == error["code"] and event["stage"] == error["stage"]
+                            for event in trace["issues"]))
 
     def test_stop_during_collector_saves_last_started_read_without_next_read(self):
         entered,release=threading.Event(),threading.Event();self.gates.append(release)
