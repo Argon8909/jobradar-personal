@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
 
 from .base import RawVacancy, SourceError, SourceEvent
+from jobradar.search.locality import city_label, normalize_place
 from jobradar.search.period import normalize_date
 
 _browser_lock = threading.Lock()
@@ -89,6 +90,63 @@ def text(page, selectors):
     return None
 
 
+_LOCATION_WIDGETS = '[data-qa="vacancy-view-location"], [data-qa="vacancy-view-raw-address"]'
+_STREET_PREFIX = re.compile(r"^(?:ул\.|улица\b|проспект\b|пр-т\b|переулок\b|пер\.|бульвар\b|шоссе\b)",
+                            re.IGNORECASE)
+
+
+def _typed_city(value):
+    if isinstance(value, str) and value.strip():
+        return city_label(value) or city_label(f"г. {value}")
+    return None
+
+
+def _explicit_address_city(value):
+    # A standalone bare region/name can be a city, country or region.
+    # A city identified in the address, or followed by a street, is stronger evidence.
+    first, separator, remainder = (value or "").partition(",")
+    if not separator or _STREET_PREFIX.match(remainder.strip()):
+        return city_label(first) or (_typed_city(first) if separator else None)
+    return None
+
+
+def work_cities(page, posting):
+    """Read the actual job location rather than the employer or city mentions."""
+    location = posting.get("jobLocation")
+    places = location if isinstance(location, list) else [location] if location else []
+    cities = {}
+    for place in places:
+        address = place.get("address") if isinstance(place, dict) else None
+        city = (_typed_city(address.get("addressLocality")) if isinstance(address, dict)
+                else _explicit_address_city(address) if isinstance(address, str) else None)
+        if not city:
+            if len(places) > 1:
+                return ()
+            break
+        cities.setdefault(normalize_place(city), city)
+    if cities:
+        return tuple(cities.values())
+
+    fields = page.locator(
+        ':is([itemprop~="jobLocation"], ' + _LOCATION_WIDGETS + ') [itemprop~="addressLocality"], '
+        ':is(' + _LOCATION_WIDGETS + ')[itemprop~="addressLocality"]'
+    ).evaluate_all("nodes => nodes.map(node => node.getAttribute('content') || node.textContent)")
+    for value in fields:
+        city = _typed_city(value)
+        if not city:
+            return ()
+        cities.setdefault(normalize_place(city), city)
+    if cities:
+        return tuple(cities.values())
+    widgets = page.locator(_LOCATION_WIDGETS).all_inner_texts()
+    for value in widgets:
+        city = _explicit_address_city(value)
+        if city:
+            cities.setdefault(normalize_place(city), city)
+    # Distinct untyped header widgets can represent inconsistent places.
+    return (tuple(cities.values()) if len(cities) == 1 else ()) if cities else None
+
+
 def confirmed_closed(page):
     # Site status banners/headings are proof; a mention inside the job description is not.
     return page.evaluate(r"""() => [...document.querySelectorAll(
@@ -135,7 +193,8 @@ def extract(page, external_id):
                 published_at = normalize_date(locator.get_attribute(attribute))
                 if published_at:
                     break
-    return RawVacancy("hh",str(external_id),f"https://hh.ru/vacancy/{external_id}",title,employer,original,published_at)
+    return RawVacancy("hh",str(external_id),f"https://hh.ru/vacancy/{external_id}",title,employer,original,
+                      published_at, work_cities(page, fallback))
 
 
 class HHAdapter:
@@ -392,16 +451,21 @@ class HHAdapter:
             self._wait_content(page,deadline or time.monotonic()+self.settings.values["source"]["page_timeout_seconds"])
             return extract(page,external_id)
 
-    def controlled_check_status(self,external_id,*,deadline,before_operation):
+    def controlled_fetch_details(self, external_id, *, deadline, before_operation):
         self._operations.before=before_operation
         try:
             self._admit()
-            self.fetch_details(external_id,deadline=deadline)
+            return self.fetch_details(external_id,deadline=deadline)
+        finally:
+            self._operations.before=None
+
+    def controlled_check_status(self,external_id,*,deadline,before_operation):
+        try:
+            self.controlled_fetch_details(external_id,deadline=deadline,before_operation=before_operation)
             return "available"
         except SourceError as exc:
             if exc.code=="VACANCY_CLOSED":return "closed"
             raise
-        finally:self._operations.before=None
 
     def check_status(self, external_id):
         try:

@@ -35,22 +35,45 @@ def upsert_raw(db, raw):
             # unchanged. No mass migration and no promotion of stale cards.
             digest = previous["content_hash"] or digest
         published_at = raw.published_at or previous["published_at"]
+        source_cities = encode(raw.work_cities) if raw.work_cities is not None else (
+            previous["source_work_cities"] if previous["content_hash"] == digest else None
+        )
         db.execute("UPDATE vacancies SET url=?,title=?,employer=?,description=?,content_hash=?,published_at=?,"
-                   "status='available',last_seen_at=?,fetched_at=?,last_checked_at=? WHERE id=?",
-                   (raw.url,raw.title,raw.employer,raw.description,digest,published_at,stamp,stamp,stamp,vacancy_id))
-        if previous["content_hash"] != digest:
-            db.execute("UPDATE context_vacancies SET profile_revision=NULL,criteria_revision=NULL WHERE vacancy_id=?",(vacancy_id,))
+                   "source_work_cities=?,status='available',last_seen_at=?,fetched_at=?,last_checked_at=? WHERE id=?",
+                   (raw.url,raw.title,raw.employer,raw.description,digest,published_at,source_cities,stamp,stamp,stamp,vacancy_id))
+        if previous["content_hash"] != digest or previous["source_work_cities"] != source_cities:
+            invalidate_assessments(db, vacancy_id)
     else:
         vacancy_id = db.execute("INSERT INTO vacancies(source,external_id,url,title,employer,description,content_hash,"
-                                "status,published_at,first_seen_at,last_seen_at,fetched_at,last_checked_at) VALUES (?,?,?,?,?,?,?,'available',?,?,?,?,?)",
+                                "status,published_at,first_seen_at,last_seen_at,fetched_at,last_checked_at,source_work_cities) "
+                                "VALUES (?,?,?,?,?,?,?,'available',?,?,?,?,?,?)",
                                 (raw.source,raw.external_id,raw.url,raw.title,raw.employer,raw.description,digest,
-                                 raw.published_at,stamp,stamp,stamp,stamp)).lastrowid
+                                 raw.published_at,stamp,stamp,stamp,stamp,
+                                 encode(raw.work_cities) if raw.work_cities is not None else None)).lastrowid
     return vacancy_id
 
 
 def get_raw(db, vacancy_id):
     row = db.execute("SELECT * FROM vacancies WHERE id=?",(vacancy_id,)).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    vacancy = dict(row)
+    if vacancy["source_work_cities"] is not None:
+        vacancy["source_work_cities"] = tuple(json.loads(vacancy["source_work_cities"]))
+    return vacancy
+
+
+def invalidate_assessments(db, vacancy_id):
+    db.execute("UPDATE context_vacancies SET profile_revision=NULL,criteria_revision=NULL WHERE vacancy_id=?",
+               (vacancy_id,))
+
+
+def save_source_work_cities(db, vacancy, cities):
+    if cities is None or cities == vacancy["source_work_cities"]:
+        return False
+    db.execute("UPDATE vacancies SET source_work_cities=? WHERE id=?", (encode(cities), vacancy["id"]))
+    invalidate_assessments(db, vacancy["id"])
+    return True
 
 
 def mark_closed(db, source, external_id):

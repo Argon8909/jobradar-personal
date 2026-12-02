@@ -78,11 +78,13 @@ def vacancy_view(db, vacancy_id, state, *, details=False, availability_ttl=300):
     if assessment:
         assessment = {**assessment,"category":category(assessment),"category_is_known":category_known(assessment)}
     availability,warning=view_status(vacancy,availability_ttl)
+    cities = vacancy["source_work_cities"]
+    area = ", ".join(cities) if cities else (card.get("area") if card and cities is None else None)
     view = {"vacancy_id":vacancy_id,"title":vacancy["title"],"employer":vacancy["employer"],"url":vacancy["url"],
             "status":vacancy["status"],"published_at":vacancy["published_at"],
             "last_checked_at":vacancy["last_checked_at"],
             "availability":availability,"availability_warning":warning,
-            "summary":card.get("summary") if card else None,"area":card.get("area") if card else None,
+            "summary":card.get("summary") if card else None,"area":area,"source_work_cities":cities,
             "assessment":assessment,
             "assessment_is_current":assessment_current(vacancy,card,assessment,state),
             "source_checked_at":vacancy["fetched_at"]}

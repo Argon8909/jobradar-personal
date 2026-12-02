@@ -96,10 +96,13 @@ class SearchService:
             reasons.append(code + ": " + message)
             issue(code,message,"deferred")
 
-        def reject(vacancy_id, message):
+        def reject(vacancy_id, message, raw):
             filtered.add(vacancy_id)
             trace.data["metrics"]["filtered"] = len(filtered)
-            issue("PRE_FILTERED",message,"pre_filter")
+            details = {}
+            if raw.get("source_work_cities") is not None:
+                details = {"details":{"source_work_cities":raw["source_work_cities"]}}
+            trace.issue({"code":"PRE_FILTERED","message":message,"stage":"pre_filter","severity":"info",**details})
 
         def process(vacancy_id):
             budget.check(); self._valid_state(manager,state)
@@ -108,7 +111,7 @@ class SearchService:
                 card = vacancies.get_card(db,vacancy_id)
                 assessment = vacancies.get_assessment(db,state["active_context_id"],vacancy_id)
                 tags = vacancies.get_tags(db,vacancy_id)
-            key = (vacancy_id,raw["content_hash"],analyzer.VERSION,raw["status"],raw["published_at"])
+            key = (vacancy_id,raw["content_hash"],analyzer.VERSION,raw["status"],raw["published_at"],raw["source_work_cities"])
             if key in attempted:
                 trace.count("duplicate_skipped")
                 return
@@ -125,7 +128,7 @@ class SearchService:
                 availability_unknown.add(vacancy_id)
             mismatch = preliminary_mismatch(raw,state["context"]["criteria"],card if current else None,period,state["profile"]["profile_data"].get("profession"))
             if mismatch:
-                reject(vacancy_id,mismatch)
+                reject(vacancy_id,mismatch,raw)
                 return
             reusable = tasks.assessment_current(raw,card,assessment,state)
             if current and reusable:
@@ -139,7 +142,7 @@ class SearchService:
                     return
                 if current:
                     trace.count("reassessments")
-                    assessment = analyzer.assess(card,tags,state)
+                    assessment = analyzer.assess(card,tags,state,source_work_cities=raw["source_work_cities"])
                     self._valid_state(manager,state)
                     with self.database.transaction() as db:
                         lease.check_db(db)
@@ -155,7 +158,7 @@ class SearchService:
                     mismatch = hard_mismatch(result["card"],state["context"]["criteria"],raw=raw)
                     if mismatch:
                         result["assessment"] = {"decision":UNSUITABLE,"reasoning":mismatch,"relevance_score":None}
-                        reject(vacancy_id,mismatch)
+                        reject(vacancy_id,mismatch,raw)
                     tags, uncertain = resolver.resolve(result["tags"],allow_llm=not mismatch)
                     if uncertain:
                         result["card"]["structured_data"].setdefault("uncertainties",[]).extend(uncertain)
@@ -375,7 +378,8 @@ class SearchService:
     @staticmethod
     def _unchanged_source(db, raw):
         current=vacancies.get_raw(db,raw["id"])
-        if current["content_hash"]!=raw["content_hash"]:
+        if (current["content_hash"]!=raw["content_hash"]
+                or current["source_work_cities"]!=raw["source_work_cities"]):
             raise AnalysisError("SOURCE_CHANGED","persistence","Исходник обновился во время анализа; устаревший результат не сохранён.")
 
     @staticmethod
@@ -441,6 +445,8 @@ class SearchService:
         else:
             lines.append("Доступность подтверждалась: " + str(item.get("last_checked_at")) + ". Статус может измениться.")
         if item.get("summary"):lines.append(item["summary"])
+        if item.get("source_work_cities"):
+            lines.append("Место работы по данным HH.ru: " + ", ".join(item["source_work_cities"]))
         assessment=item.get("assessment") or {}
         if assessment:
             if item.get("assessment_is_current"):
@@ -493,7 +499,7 @@ class SearchService:
                 if not tasks.assessment_current(raw,card,old,state):
                     if trace:
                         trace.count("reassessments")
-                    assessment = analyzer.assess(card,tags,state)
+                    assessment = analyzer.assess(card,tags,state,source_work_cities=raw["source_work_cities"])
                     self._valid_state(manager,state)
                     with self.database.transaction() as db:
                         manager._active(db)
@@ -546,8 +552,8 @@ class SearchService:
         trace = TaskTrace.existing(self.database,task["id"],self.settings) if task else None
         period = (json.loads(task["search_queries"] or "{}").get("publication_period") if task else None) or resolve_period(
             state["context"]["criteria"],self.settings.values["search"],now())
-        warnings = [] if task and task["state"]=="cancelled" else (yield from self._refresh_assessments(manager,state,[arguments["vacancy_id"]],trace,period))
         self._verify_displayed(manager,state,task,[arguments["vacancy_id"]])
+        warnings = [] if task and task["state"]=="cancelled" else (yield from self._refresh_assessments(manager,state,[arguments["vacancy_id"]],trace,period))
         with self.database.transaction() as db:
             result = tasks.details(db,state,arguments["vacancy_id"],availability_ttl=self.settings.values["source"].get("status_check_ttl_seconds",300))
         result["warnings"] = warnings

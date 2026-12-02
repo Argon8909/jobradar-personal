@@ -289,6 +289,28 @@ class BrowserChatTests(unittest.TestCase):
         self.assertEqual(vacancy.title,"Системный аналитик")
         self.assertIn("REST API & JSON",vacancy.description)
 
+    def test_hh_keeps_the_work_city_as_source_data(self):
+        from jobradar.sources.hh import extract
+
+        posting = {"@type": "JobPosting",
+                   "hiringOrganization": {"address": {"addressLocality": "Москва"}},
+                   "jobLocation": {"@type": "Place", "address": {"addressLocality": "Минск"}}}
+        prefix = '<h1>Водитель-курьер</h1><div data-qa="vacancy-description">Партнёр из Москвы</div>'
+        cases = [
+            ('<script type="application/ld+json">' + json.dumps(posting) + '</script>', ("Минск",)),
+            ('<div data-qa="vacancy-view-location"><span itemprop="addressLocality">Минск</span></div>', ("Минск",)),
+            ('<div data-qa="vacancy-view-raw-address">Минск, улица Примерная</div>', ("Минск",)),
+            ('<div data-qa="vacancy-view-location">Минская область</div>', None),
+        ]
+        posting["jobLocation"] = [{"address": {"addressLocality": "Минск"}}, {"address": {"addressRegion": "Минская область"}}]
+        cases.append(('<script type="application/ld+json">' + json.dumps(posting) + '</script>', ()))
+        for html, expected in cases:
+            with self.subTest(expected=expected):
+                self.page.set_content(prefix + html)
+                item = extract(self.page, "123")
+                self.assertEqual(item.work_cities, expected)
+                self.assertIn("Партнёр из Москвы", item.description)
+
     def test_publication_date_jsonld_offsets_fallbacks_and_diagnostics_panel(self):
         from jobradar.sources.hh import extract
         from jobradar.profiles import ProfileManager

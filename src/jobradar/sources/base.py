@@ -20,6 +20,9 @@ class RawVacancy:
     employer: str | None
     description: str
     published_at: str | None = None
+    # None means the source did not expose a typed place; an empty tuple
+    # means it exposed ambiguous or incomplete work locations.
+    work_cities: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)

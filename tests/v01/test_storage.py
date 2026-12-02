@@ -55,6 +55,19 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM users").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT description FROM vacancies").fetchone()[0], "Исходный текст")
 
+    def test_existing_database_gains_optional_city_metadata_in_place(self):
+        with self.database.transaction() as db:
+            db.execute("ALTER TABLE vacancies DROP COLUMN source_work_cities")
+            self.graph(db)
+            db.execute("INSERT INTO vacancy_cards(vacancy_id,area,summary) VALUES (1,NULL,'Карточка')")
+        self.database.initialize()
+        self.database.initialize()
+        with self.database.connection() as db:
+            self.assertEqual(tuple(db.execute("SELECT description,source_work_cities FROM vacancies").fetchone()),
+                             ("Исходный текст", None))
+            self.assertEqual(db.execute("SELECT summary FROM vacancy_cards").fetchone()[0], "Карточка")
+            self.assertEqual(list(db.execute("PRAGMA foreign_key_check")), [])
+
     def test_refuses_legacy_database_without_changes(self):
         path = Path(self.temp.name) / "legacy.db"
         with sqlite3.connect(path) as db:

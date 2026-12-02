@@ -212,10 +212,11 @@ class VacancyAnalyzer:
         if any(item["key"] in reserved for item in card["structured_data"].get("additional_facts",[])):
             raise AnalysisError("CARD_FACT_DUPLICATE","extract_and_assess","Дополнительные факты дублируют нормализованные поля карточки.",path="/card/structured_data/additional_facts",rule="normalized_fields")
 
-    def assess(self, card, tags, state, request=None):
+    def assess(self, card, tags, state, request=None, *, source_work_cities=None):
+        source_facts = ({"source_work_cities":source_work_cities} if source_work_cities is not None else {})
         return self.llm.call("vacancy_analyzer",{
             "mode":"assessment_only","task":"Оцени сохранённую карточку; не извлекай её заново.",
-            "card":card,"tags":tags,"profile":state["profile"]["profile_data"],
+            "card":card,"tags":tags,"profile":state["profile"]["profile_data"],**source_facts,
             "criteria":assessment_criteria(state["context"]["criteria"]),"request":request},ASSESSMENT)
 
 

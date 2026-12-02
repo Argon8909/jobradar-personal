@@ -50,20 +50,26 @@ def city_match(criteria, card=None, raw=None):
     card = card or {}
     work_format = card.get("work_format")
     requested_keys = {normalize_place(value) for value in requested if value}
-    area = card.get("area")
-    candidate = city_label(area)
-    explicit = _WORK_CITY.findall((raw or {}).get("description") or "")
-    locations = [city_label(value) for value in explicit]
-    if explicit and not all(locations):
-        return "unknown"
-    observed = {normalize_place(value) for value in locations}
-    if candidate:
-        observed.add(normalize_place(candidate))
-    if len(observed) > 1:
-        return "unknown"
+    raw = raw or {}
+    source_cities = raw.get("source_work_cities")
+    if source_cities is not None:
+        # Typed locations from the job page outrank inferred LLM card data.
+        observed = {normalize_place(value) for value in source_cities}
+    else:
+        area = card.get("area")
+        candidate = city_label(area)
+        explicit = _WORK_CITY.findall(raw.get("description") or "")
+        locations = [city_label(value) for value in explicit]
+        if explicit and not all(locations):
+            return "unknown"
+        observed = {normalize_place(value) for value in locations}
+        if candidate:
+            observed.add(normalize_place(candidate))
+        if len(observed) > 1:
+            return "unknown"
+        if not observed and isinstance(area, str) and normalize_place(area) in requested_keys:
+            return "match"
     if observed & requested_keys:
-        return "match"
-    if not observed and isinstance(area, str) and normalize_place(area) in requested_keys:
         return "match"
     # A remote role may have its own geographic limits. An office address
     # outside the city does not prove a remote role can or cannot be done there.

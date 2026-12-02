@@ -81,6 +81,8 @@ CREATE TABLE vacancies (
     last_seen_at TEXT,
     last_checked_at TEXT,
     fetched_at TEXT,
+    source_work_cities TEXT CHECK (source_work_cities IS NULL OR
+                                  (json_valid(source_work_cities) AND json_type(source_work_cities) = 'array')),
     UNIQUE (source, external_id)
 );
 

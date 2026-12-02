@@ -70,6 +70,11 @@ class Database:
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             ).fetchall()
             if version == SCHEMA_VERSION and application_id == APPLICATION_ID:
+                # Optional source metadata is backwards compatible with existing v1 clients.
+                if "source_work_cities" not in {row["name"] for row in db.execute("PRAGMA table_info(vacancies)")}:
+                    db.execute("ALTER TABLE vacancies ADD COLUMN source_work_cities TEXT "
+                               "CHECK (source_work_cities IS NULL OR "
+                               "(json_valid(source_work_cities) AND json_type(source_work_cities) = 'array'))")
                 self._execution_guards(db)
                 return
             if existing or version or application_id:

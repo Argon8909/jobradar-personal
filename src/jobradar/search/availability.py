@@ -45,20 +45,28 @@ class AvailabilityChecks:
             if self.lease:self.lease.admit('availability')
             self.attempts+=1
             source=self.sources.get(raw['source'])
+            fetch_details=getattr(source,'controlled_fetch_details',None)
             controlled=getattr(source,'controlled_check_status',None)
             checker=controlled or getattr(source,'check_status',None)
             status='unknown';code='AVAILABILITY_UNCONFIRMED'
+            cities = None
             try:
-                if checker:
+                if fetch_details or checker:
                     options={}
-                    if controlled:
+                    if fetch_details or controlled:
                         options={'deadline':min(time.monotonic()+self.timeout,self.budget.deadline) if self.budget else time.monotonic()+self.timeout,
                                  'before_operation':(lambda:self.lease.admit('availability_navigation')) if self.lease else lambda:None}
-                    status=checker(raw['external_id'],**options)
+                    if fetch_details:
+                        details = fetch_details(raw['external_id'], **options)
+                        cities, status = details.work_cities, 'available'
+                    else:
+                        status=checker(raw['external_id'],**options)
                     if status not in ('available','closed'):status='unknown'
                     code={'available':'AVAILABILITY_CONFIRMED','closed':'VACANCY_CLOSED'}.get(status,code)
             except SourceError as exc:
                 code=exc.code
+                if code == 'VACANCY_CLOSED':
+                    status = 'closed'
             except (SearchStop,ProfileError):
                 raise
             except Exception:
@@ -67,11 +75,17 @@ class AvailabilityChecks:
                 if self.lease:self.lease.check_db(db)
                 current=vacancies.get_raw(db,vid)
                 # A concurrent Collector observation is stronger than an older in-flight check.
-                if (current['content_hash']!=raw['content_hash'] or current['last_checked_at']!=raw['last_checked_at']):continue
+                if (current['content_hash']!=raw['content_hash'] or current['last_checked_at']!=raw['last_checked_at']
+                        or current['source_work_cities']!=raw['source_work_cities']):continue
                 if current['status'] in ('closed','archived'):continue
                 db.execute('UPDATE vacancies SET status=?,last_checked_at=? WHERE id=?',(status,now(),vid))
+                geography_changed = vacancies.save_source_work_cities(db, current, cities)
             if self.trace:
                 self.trace.issue({'code':code,'stage':'availability','vacancy_id':vid,
                     'severity':'info' if status=='available' else 'warning',
                     'message':'Доступность объявления подтверждена.' if status=='available' else
                               'Объявление подтверждённо закрыто.' if status=='closed' else UNCONFIRMED})
+                if geography_changed:
+                    self.trace.issue({'code':'SOURCE_WORK_CITIES_OBSERVED','stage':'availability','vacancy_id':vid,
+                                      'severity':'info','message':'География сохранена из полей объявления.',
+                                      'details':{'cities':cities}})

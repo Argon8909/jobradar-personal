@@ -145,6 +145,66 @@ class SearchFixTests(unittest.TestCase):
             self.assertEqual(vacancies.get_assessment(db, state['active_context_id'], ids[0])['decision'],
                              'Частично соответствует')
 
+    def test_new_offsite_source_city_is_filtered_before_card_extraction(self):
+        self.manager.update_context({'locations':['г. Славянск-на-Кубани']}, authorized=True)
+        self.source.items = [replace(raw("139735289", "Доставка на личном автомобиле."),
+                                     title="Водитель-курьер", work_cities=("Минск",))]
+        report = self.run_search()
+        self.assertEqual(report["filtered_count"], 1)
+        self.assertEqual(report["uncertain_vacancies"], [])
+        self.assertEqual(self.client.count("extract_and_assess"), 0)
+        issue = next(item for item in report["diagnostics"]["issues"] if item["code"] == "PRE_FILTERED")
+        self.assertEqual(issue["details"]["source_work_cities"], ("Минск",))
+        with self.db.connection() as db:
+            self.assertEqual(vacancies.get_raw(db, 1)["source_work_cities"], ("Минск",))
+
+    def test_existing_availability_check_reads_city_for_cached_empty_area(self):
+        self.manager.update_context({'locations':['г. Славянск-на-Кубани']}, authorized=True)
+        state, old_task, ids = self.seed([("Водитель-курьер", UNCERTAIN, 10)])
+        vid = ids[0]
+        with self.db.transaction() as db:
+            db.execute("UPDATE vacancies SET last_checked_at=NULL WHERE id=?", (vid,))
+            old_raw = vacancies.get_raw(db, vid)
+            original_card = vacancies.get_card(db, vid)
+            self.assertEqual(tasks.results(db, state, old_task)["uncertain_count"], 1)
+            self.assertIsNone(original_card["area"])
+
+        class ObservedSource(FixtureSource):
+            checks = []
+
+            def controlled_fetch_details(self, identifier, *, deadline, before_operation):
+                before_operation()
+                self.checks.append(identifier)
+                return replace(raw(identifier, "Доставка на личном автомобиле."),
+                               title="Водитель-курьер", work_cities=("Минск",))
+
+        self.source = ObservedSource([])
+        new_report = self.run_search()
+        self.assertEqual(self.source.checks, ["0"])
+        self.assertEqual(new_report["filtered_count"], 1)
+        self.assertEqual(new_report["uncertain_count"], 0)
+        self.assertEqual(self.client.count("assessment_only"), 0)
+        self.assertEqual(self.client.count("extract_and_assess"), 0)
+        self.assertTrue(any(event["code"] == "SOURCE_WORK_CITIES_OBSERVED"
+                            for event in new_report["diagnostics"]["issues"]))
+        with self.db.connection() as db:
+            saved_raw = vacancies.get_raw(db, vid)
+            self.assertEqual(saved_raw["source_work_cities"], ("Минск",))
+            self.assertEqual(saved_raw["content_hash"], old_raw["content_hash"])
+            self.assertEqual(saved_raw["description"], old_raw["description"])
+            self.assertEqual(vacancies.get_card(db, vid), original_card)
+            self.assertEqual(tasks.results(db, state, old_task)["uncertain_count"], 0)
+        self.run_search()
+        self.assertEqual(self.source.checks, ["0"])
+
+    def test_source_location_has_priority_without_hiding_a_second_city(self):
+        criteria = {"locations": ["г. Славянск-на-Кубани"]}
+        wrong_card = {"area": "г. Славянск-на-Кубани", "work_format": "office"}
+        self.assertEqual(city_match(criteria, wrong_card, {"source_work_cities":("Минск",)}), "conflict")
+        self.assertEqual(city_match(criteria, wrong_card, {"source_work_cities":()}), "unknown")
+        self.assertEqual(city_match(criteria, wrong_card, {"source_work_cities":("Минск","Славянск-на-Кубани")}),
+                         "match")
+
     def test_city_comparison_keeps_broad_ambiguous_and_remote_cases(self):
         office = {'area':'г. Минск', 'work_format':'office'}
         self.assertIsNone(preliminary_mismatch({}, {'locations':['Беларусь']}, office))
