@@ -67,20 +67,30 @@ class BrowserChatTests(unittest.TestCase):
             root.mkdir(parents=True,exist_ok=True)
             self.page.screenshot(path=str(root/name),full_page=True)
 
-    def test_completed_search_does_not_hide_new_chat_answer(self):
+    def test_old_search_opens_only_on_request_and_does_not_hide_new_chat_answer(self):
         task = {"task_id": 77, "status": "cancelled", "execution": {},
                 "counts": {"evaluated_count": 91},
                 "summary": "Сохранённые результаты\n" + "Вакансия и подробное объяснение\n" * 180}
         self.page.route("**/api/search-progress", lambda route: route.fulfill(json={"task": task}))
         self.page.reload()
-        expect(self.page.locator("#search-results")).to_contain_text("Сохранённые результаты")
+        results_button = self.page.get_by_role("button", name="Результаты последнего поиска")
+        expect(results_button).to_be_visible()
+        expect(self.page.locator("#search-panel")).to_be_hidden()
+        expect(self.page.locator("#search-progress-label")).to_be_hidden()
         self.fake.responses += [intent(), answer("Ответ после остановки виден здесь.")]
         self.page.locator("#message").fill("Обсудим мой опыт")
         self.page.get_by_role("button", name="Отправить сообщение").click()
         reply = self.page.locator("#messages .assistant .message-content").last
         expect(reply).to_have_text("Ответ после остановки виден здесь.")
         expect(self.page.locator("#message")).to_be_enabled()
-        self.page.wait_for_timeout(1200)
+        expect(reply).to_be_in_viewport()
+        expect(self.page.locator("#conversation")).not_to_contain_text("Сохранённые результаты")
+        expect(self.page.locator("#search-panel")).to_be_hidden()
+        results_button.click()
+        dialog = self.page.get_by_role("dialog", name="Результаты поиска #77")
+        expect(dialog).to_be_visible()
+        expect(dialog).to_contain_text("Сохранённые результаты")
+        dialog.get_by_role("button", name="Закрыть").click()
         expect(reply).to_be_in_viewport()
         for width, height in ((1440, 960), (390, 844)):
             self.page.set_viewport_size({"width": width, "height": height})
@@ -95,7 +105,8 @@ class BrowserChatTests(unittest.TestCase):
                 "counts": {"evaluated_count": 1}, "summary": "Первая версия результатов"}
         self.page.route("**/api/search-progress", lambda route: route.fulfill(json={"task": task}))
         self.page.reload()
-        result = self.page.locator("#search-results .message-content")
+        self.page.get_by_role("button", name="Результаты последнего поиска").click()
+        result = self.page.locator("#search-results")
         expect(result).to_have_text(task["summary"])
         result.evaluate("(el) => getSelection().selectAllChildren(el)")
         with self.page.expect_response("**/api/search-progress") as received:
@@ -103,9 +114,10 @@ class BrowserChatTests(unittest.TestCase):
         self.assertIn("Обновлённые результаты", received.value.text())
         expect(result).to_have_text("Первая версия результатов")
         self.assertEqual(self.page.evaluate("getSelection().toString()"), "Первая версия результатов")
-        expect(self.page.locator("#stop-search")).to_be_enabled()
         self.page.evaluate("getSelection().removeAllRanges()")
         expect(result).to_have_text(task["summary"])
+        self.page.get_by_role("button", name="Закрыть").click()
+        expect(self.page.locator("#stop-search")).to_be_enabled()
 
     def test_diagnostics_copies_json_and_keeps_selection_during_refresh(self):
         report = {"task_id": 15, "status": "running", "unassessed_count": 0, "unassessed": [],
@@ -255,7 +267,7 @@ class BrowserChatTests(unittest.TestCase):
         self.page.locator("#message").fill("Найди одну вакансию")
         self.page.get_by_role("button",name="Отправить сообщение").click()
         try:
-            expect(self.page.locator("#status")).to_have_text("Поиск запущен")
+            expect(self.page.locator("#search-progress-label")).to_have_text("Поиск #1 выполняется.")
         finally:
             released.set()
         expect(self.page.locator("#messages")).to_contain_text("найдено 1, оценено 1")
@@ -374,7 +386,7 @@ class BrowserChatTests(unittest.TestCase):
         self.assertEqual(len(seen),3)
         self.assertTrue(all(q["area"]==["1"] and q["work_format"]==["REMOTE"] for q in requests))
 
-    def test_partial_selection_is_visible_before_end_and_replaced_without_duplicates(self):
+    def test_partial_selection_is_available_outside_chat_before_end_without_duplicates(self):
         from jobradar.search.service import SearchService
         from test_search_stream import CombinedClient
         from test_search import FixtureSource,raw
@@ -396,12 +408,13 @@ class BrowserChatTests(unittest.TestCase):
         self.page.locator("#message").fill("Найди вакансии")
         self.page.get_by_role("button",name="Отправить сообщение").click()
         try:
-            expect(self.page.locator("[data-search-preview]")).to_have_count(1)
-            expect(self.page.locator('#messages a[href="https://hh.ru/vacancy/100"]')).to_have_count(1)
+            self.page.get_by_role("button", name="Результаты последнего поиска").click()
+            expect(self.page.locator('#search-results a[href="https://hh.ru/vacancy/100"]')).to_have_count(1)
+            expect(self.page.locator('#messages a[href="https://hh.ru/vacancy/100"]')).to_have_count(0)
+            self.page.get_by_role("button", name="Закрыть").click()
         finally:
             released.set()
         expect(self.page.locator("#message")).to_be_enabled()
-        expect(self.page.locator("[data-search-preview]")).to_have_count(0)
         expect(self.page.locator('#messages a[href="https://hh.ru/vacancy/100"]')).to_have_count(1)
 
     def test_hh_manual_challenge_emits_status_and_resumes_after_user_action(self):
@@ -538,15 +551,18 @@ class BrowserChatTests(unittest.TestCase):
         self.page.locator('#message').fill('Найди вакансии')
         self.page.get_by_role('button',name='Отправить сообщение').click()
         try:
-            preview=self.page.locator('[data-search-preview]')
+            self.page.get_by_role("button", name="Результаты последнего поиска").click()
+            preview=self.page.locator('#search-results')
             expect(preview).to_contain_text('Основная вакансия — Перспективная')
-            expect(preview).to_contain_text('Неопределённые — в цель не засчитаны')
+            expect(preview).to_contain_text('Неопределённые — требуют уточнения, в цель не засчитаны')
             expect(preview).to_contain_text('Требует уточнения')
             expect(preview).not_to_contain_text('Скрытая вакансия')
+            expect(self.page.locator('#conversation')).not_to_contain_text('Основная вакансия')
+            self.page.get_by_role("button", name="Закрыть").click()
         finally:release.set()
         expect(self.page.locator('#messages')).to_contain_text('В цель засчитано: 1')
         expect(self.page.locator('#messages')).to_contain_text('Неопределённые — требуют уточнения')
-        expect(self.page.locator('[data-search-preview]')).to_have_count(0)
+        expect(self.page.locator('#search-panel')).to_be_hidden()
         expect(self.page.locator('#messages')).not_to_contain_text('Скрытая вакансия')
         self.page.goto(f'http://127.0.0.1:{self.server.server_port}/diagnostics')
         expect(self.page.locator('#summary')).to_contain_text('Категории пригодности')
@@ -580,17 +596,19 @@ class BrowserChatTests(unittest.TestCase):
             expect(self.page.locator('#messages')).to_contain_text('запущен в фоне')
             self.assertTrue(entered.wait(5))
             expect(self.page.locator('#message')).to_be_enabled()
-            expect(self.page.locator('#search-progress-label')).to_contain_text('Collector: завершён, сохранено 3')
+            expect(self.page.locator('#search-progress-label')).to_have_text('Поиск #1 выполняется.')
             combined.dialogue.responses += [intent(),answer('Можно обсуждать условия.')]
             self.page.locator('#message').fill('Обсудим условия')
             self.page.get_by_role('button',name='Отправить сообщение').click()
             expect(self.page.locator('#messages')).to_contain_text('Можно обсуждать условия.')
             self.page.reload()
             expect(self.page.locator('#message')).to_be_enabled()
-            expect(self.page.locator('#search-progress-label')).to_contain_text('DeepSeek: выполняется')
+            expect(self.page.locator('#search-progress-label')).to_have_text('Поиск #1 выполняется.')
+            self.page.get_by_role("button", name="Результаты последнего поиска").click()
             release.set()
-            expect(self.page.locator('#search-progress-label')).to_contain_text('оценено 3')
             expect(self.page.locator('#search-results')).to_contain_text('В цель засчитано: 3')
+            self.page.get_by_role("button", name="Закрыть").click()
+            expect(self.page.locator('#search-progress-label')).to_be_hidden()
         finally:
             release.set()
             with search.background.guard:threads=list(search.background.threads.values())
@@ -635,11 +653,14 @@ class BrowserChatTests(unittest.TestCase):
             expect(self.page.locator('#message')).to_be_disabled()
             self.page.locator('#stop-search').click()
             expect(self.page.locator('#search-control-status')).to_contain_text('Остановка поиска #1 принята')
-            expect(self.page.locator('#search-progress-label')).to_contain_text('Остановка принята')
+            expect(self.page.locator('#search-progress-label')).to_contain_text('остановка принята')
             self.assertFalse(analysis_release.is_set());self.assertFalse(dialogue_release.is_set())
             analysis_release.set()
-            expect(self.page.locator('#search-progress-label')).to_contain_text('остановлен')
+            expect(self.page.locator('#search-control-status')).to_have_text('Поиск #1 остановлен.')
+            expect(self.page.locator('#search-progress-label')).to_be_hidden()
+            self.page.get_by_role("button", name="Результаты последнего поиска").click()
             expect(self.page.locator('#search-results')).to_contain_text('Сохранённые результаты доступны')
+            self.page.get_by_role("button", name="Закрыть").click()
             dialogue_release.set()
             expect(self.page.locator('#messages')).to_contain_text('Можно обсуждать профиль.')
             self.page.locator('#message').fill('Прекрати поиск')
@@ -716,17 +737,28 @@ class BrowserChatTests(unittest.TestCase):
         def expire():
             with self.db.transaction() as db:
                 db.execute('UPDATE vacancies SET last_checked_at=?,fetched_at=?',((datetime.now(timezone.utc)-timedelta(days=2)).isoformat(),)*2)
+        def open_finished(task_id):
+            dialog = self.page.get_by_role("dialog", name=f"Результаты поиска #{task_id}")
+            self.page.wait_for_function(
+                """id => latestTask?.task_id === id && latestTask.status === "completed" """, arg=task_id)
+            self.page.get_by_role("button", name="Результаты последнего поиска").click()
+            expect(dialog).to_be_visible()
+            return dialog
         try:
-            submit();expect(self.page.locator('#search-results')).to_contain_text('В цель засчитано: 1')
-            expect(self.page.locator('#search-progress-label')).to_contain_text('Поиск #1: завершён')
+            submit()
+            dialog = open_finished(1)
+            expect(dialog).to_contain_text('В цель засчитано: 1')
+            dialog.get_by_role("button", name="Закрыть").click()
             source.items=[];source.status=SourceError('CAPTCHA','Тест');expire()
-            submit();expect(self.page.locator('#search-results')).to_contain_text('Поиск #2')
-            expect(self.page.locator('#search-results')).to_contain_text('Доступность на HH.ru не подтверждена')
-            expect(self.page.locator('#search-progress-label')).to_contain_text('Поиск #2: завершён')
+            submit()
+            dialog = open_finished(2)
+            expect(dialog).to_contain_text('Доступность на HH.ru не подтверждена')
+            dialog.get_by_role("button", name="Закрыть").click()
             source.status='closed';expire()
-            submit();expect(self.page.locator('#search-results')).to_contain_text('Поиск #3')
-            expect(self.page.locator('#search-results')).to_contain_text('В цель засчитано: 0')
-            expect(self.page.locator('#search-results')).not_to_contain_text('https://hh.ru/vacancy/500')
+            submit()
+            dialog = open_finished(3)
+            expect(dialog).to_contain_text('В цель засчитано: 0')
+            expect(dialog).not_to_contain_text('https://hh.ru/vacancy/500')
             self.assertEqual(source.checks,2);self.assertEqual(combined.count('extract_and_assess'),1)
         finally:
             with search.background.guard:threads=list(search.background.threads.values())

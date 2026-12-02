@@ -17,17 +17,24 @@
   <main>
     <header class="chat-header"><div><span class="eyebrow">ПРОСТРАНСТВО ДЛЯ СЛЕДУЮЩЕГО ШАГА</span><h1 id="context-title">Общий диалог</h1><p id="context-subtitle">Обсудим ваш опыт и подходящую работу</p></div><span class="header-badge">Ассистент по трудоустройству</span></header>
     <div id="error" class="error" role="alert" hidden><span id="error-text"></span><button id="refresh" type="button">Обновить историю</button></div>
-    <nav class="diagnostics-nav"><a href="/diagnostics" target="_blank" rel="noopener">Открыть диагностику поисков ↗</a></nav>
+    <nav class="diagnostics-nav">
+      <a href="/diagnostics" target="_blank" rel="noopener">Открыть диагностику поисков ↗</a>
+      <button id="open-search-results" type="button" aria-haspopup="dialog" hidden>Результаты последнего поиска</button>
+    </nav>
     <section id="conversation" class="conversation" aria-label="История диалога" aria-busy="true">
       <button id="older" class="older" type="button" hidden>Показать предыдущие сообщения</button>
       <div id="empty" class="empty" hidden><div class="empty-symbol" aria-hidden="true"><svg class="arrow-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14"/></svg></div><span class="eyebrow">РАБОТА НАЧИНАЕТСЯ С ВАС</span><h2>Куда двигаемся дальше?</h2><p>Расскажите о своей профессии, опыте<br class="desktop-break"> и о том, какую работу хотите найти.</p><div class="suggestions"><button type="button" data-message="Помоги разобраться, какая работа мне подойдёт">Обсудить направление <span><svg class="arrow-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14"/></svg></span></button><button type="button" data-message="Хочу создать профессиональный профиль">Создать профиль <span><svg class="arrow-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14"/></svg></span></button></div></div>
       <div id="messages" role="log" aria-live="polite" aria-relevant="additions"></div>
-      <section id="search-panel" aria-label="Поисковая задача" hidden>
-        <p id="search-progress-label" role="status" aria-live="polite"></p>
-        <div id="search-results"></div>
-      </section>
     </section>
     <div id="search-control-status" role="status" aria-live="polite"></div>
+    <p id="search-progress-label" role="status" hidden></p>
+    <dialog id="search-panel" aria-labelledby="search-results-title">
+      <header class="search-results-header">
+        <h2 id="search-results-title">Результаты поиска</h2>
+        <form method="dialog" class="search-results-close"><button type="submit">Закрыть</button></form>
+      </header>
+      <div id="search-results" class="message-content" tabindex="0" role="region" aria-label="Сводка и вакансии"></div>
+    </dialog>
     <footer class="composer-area"><div id="status" class="status" role="status" aria-live="polite">Подключаемся…</div><div class="composer-row"><form id="chat-form"><label class="sr-only" for="message">Сообщение ассистенту</label><textarea id="message" placeholder="Расскажите, какую работу вы ищете…" rows="1" maxlength="60000" disabled></textarea><button id="send" type="submit" aria-label="Отправить сообщение" disabled>↑</button></form><div class="search-stop-area"><button id="stop-search" type="button" title="Поиск не запущен" disabled>■ Остановить поиск</button></div></div><div class="composer-hints"><span>Enter — отправить · Shift + Enter — новая строка</span><span id="build-info">JobRadar {{ app_version }} · {{ build_id }}</span></div></footer>
   </main>
 </body>

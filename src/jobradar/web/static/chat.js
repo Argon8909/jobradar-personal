@@ -2,28 +2,31 @@
 const byId = id => document.getElementById(id);
 const form = byId("chat-form"), input = byId("message"), send = byId("send");
 const conversation = byId("conversation"), messages = byId("messages");
+const searchDialog = byId("search-panel"), searchResults = byId("search-results");
+const openResults = byId("open-search-results"), searchStatus = byId("search-progress-label");
 let csrf = null, busy = false, nextBefore = null, loadingOlder = false;
-let selectingText = false, deferredHistory = null, deferredSearch = null;
+let selectingText = false, deferredHistory = null;
 
 function isReadingSelection() {
   const selection = window.getSelection();
-  return selectingText || (selection && !selection.isCollapsed && selection.rangeCount > 0 &&
-    selection.getRangeAt(0).intersectsNode(conversation));
+  if (selectingText) return true;
+  if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+  const range = selection.getRangeAt(0);
+  return range.intersectsNode(conversation) || range.intersectsNode(searchResults);
 }
 
-conversation.addEventListener("pointerdown", event => {
-  selectingText = !event.target.closest("button, a");
-});
+for (const area of [conversation, searchResults]) {
+  area.addEventListener("pointerdown", event => {
+    selectingText = !event.target.closest("button, a");
+  });
+}
 function resumeRendering() {
   if (isReadingSelection()) return;
   if (deferredHistory) {
     updateHistory(deferredHistory, false);
     deferredHistory = null;
   }
-  if (deferredSearch) {
-    updateSearchPanel(deferredSearch.task);
-    deferredSearch = null;
-  }
+  renderSearchResults();
 }
 for (const event of ["pointerup", "pointercancel"]) {
   window.addEventListener(event, () => {
@@ -49,29 +52,11 @@ async function sendMessage(text) {
     throw new Error(body.error?.message || "Не удалось выполнить запрос.");
   }
   const reader = response.body.getReader(), decoder = new TextDecoder();
-  const previews = new Map();
   let buffer = "", completed = false;
   function accept(line) {
     if (!line.trim()) return;
     const event = JSON.parse(line), data = event.data;
-    if (event.event === "search_started") byId("status").textContent = "Поиск запущен";
-    if (event.event === "search_progress") byId("status").textContent = `Поиск: получено ${data.collected_count}, оценено ${data.evaluated_count}`;
-    if (event.event === "search_finished") byId("status").textContent = data.message;
-    if (event.event === "search_results") {
-      const old = previews.get(data.task_id);
-      const unique = [...new Map(data.vacancies.map(item => [item.vacancy_id,item])).values()];
-      const uncertain = [...new Map((data.uncertain_vacancies || []).map(item => [item.vacancy_id,item])).values()];
-      if (unique.length || uncertain.length) {
-        let text = `Промежуточные результаты поиска #${data.task_id}\n` + unique.map((item,index) =>
-          `${index+1}. ${item.title} — ${item.assessment?.category || item.assessment?.decision || "Оценено"}\n${(item.assessment?.reasoning || "").slice(0,500)}\n${item.availability_warning || ""}\n${item.url || ""}`).join("\n\n");
-        if (uncertain.length) text += "\n\nНеопределённые — в цель не засчитаны:\n" + uncertain.map(item => `${item.title} — Неопределённая\n${(item.assessment?.reasoning || "").slice(0,500)}\n${item.availability_warning || ""}\n${item.url || ""}`).join("\n\n");
-        const node = messageNode({role:"assistant",content:text});
-        node.dataset.searchPreview = data.task_id;
-        if (isReadingSelection()) return;
-        if (old?.isConnected) old.replaceWith(node); else messages.append(node);
-        previews.set(data.task_id,node);
-      } else if (!isReadingSelection()) { old?.remove(); previews.delete(data.task_id); }
-    }
+    if (event.event === "search_started" || event.event === "search_finished") pollSearch();
     if (event.event === "assessment_progress") byId("status").textContent = data.message;
     if (event.event === "source_action_required") byId("status").textContent = "Откройте окно HH.ru и завершите проверку или вход. Поиск ожидает вашего действия.";
     if (event.event === "source_warning") byId("status").textContent = "Поиск продолжается…";
@@ -80,7 +65,6 @@ async function sendMessage(text) {
       completed = true;
       if (data.error) throw new Error(data.answer);
       if (data.control) byId("search-control-status").textContent=data.answer;
-      if (!isReadingSelection()) previews.forEach(node => node.remove());
     }
   }
   try {
@@ -94,35 +78,53 @@ async function sendMessage(text) {
     if (!completed) throw new Error("Соединение закрыто до завершения ответа.");
   } finally { reader.releaseLock(); }
 }
-let searchTimer = null, pollingSearch = false, displayedTaskId = null, renderedSummary = null;
-let renderedTaskId = null;
+let searchTimer = null, pollingSearch = false, latestTask = null, stopFeedbackTaskId = null;
+let openedTaskId = null, renderedSummary = null;
 
-function updateSearchPanel(task) {
-  byId("search-panel").hidden = !task;
-  if (!task) {
-    renderedSummary = null;
-    renderedTaskId = null;
+function renderSearchResults() {
+  if (!searchDialog.open || isReadingSelection()) return;
+  if (openedTaskId !== latestTask?.task_id) {
+    searchDialog.close();
     return;
   }
-  const collector = task.execution?.collector || {};
-  const analysis = task.execution?.analysis || {};
-  const labels = {planning:"планирование",pending:"ожидает",running:"выполняется",completed:"завершён",failed:"ошибка",cancelled:"остановлен"};
-  let label = `Поиск #${task.task_id}: ${labels[task.status] || task.status}. ` +
-    `Collector: ${labels[collector.state] || "ожидает"}, сохранено ${collector.hh_saved || 0}. ` +
-    `DeepSeek: ${labels[analysis.state] || "ожидает"}, оценено ${task.counts.evaluated_count}.`;
-  if (task.execution?.analysis) {
-    label += ` Новых анализов: ${analysis.analysis_succeeded || 0}, попыток переоценки: ${analysis.reassessments || 0}, переиспользовано: ${analysis.cache_hits || 0}.`;
+  if (renderedSummary !== latestTask.summary) {
+    appendTextWithLinks(searchResults, latestTask.summary);
+    renderedSummary = latestTask.summary;
   }
-  if (collector.error) label += ` Ошибка сбора: ${collector.error.code}. Подробности в диагностике.`;
-  if (task.execution?.stop_requested && ["pending","running"].includes(task.status)) label += " Остановка принята; ждём завершения начатых операций.";
-  if (collector.notice?.event === "source_action_required") label += " Откройте браузер HH.ru и завершите проверку или вход.";
-  const node = byId("search-progress-label");
-  if (node.textContent !== label) node.textContent = label;
-  if (renderedTaskId !== task.task_id || renderedSummary !== task.summary) {
-    byId("search-results").replaceChildren(messageNode({role:"assistant",content:task.summary}));
-    renderedSummary = task.summary;
-    renderedTaskId = task.task_id;
+}
+
+openResults.addEventListener("click", () => {
+  if (!latestTask) return;
+  openedTaskId = latestTask.task_id;
+  renderedSummary = null;
+  byId("search-results-title").textContent = `Результаты поиска #${openedTaskId}`;
+  searchDialog.showModal();
+  renderSearchResults();
+  searchResults.scrollTop = 0;
+  pollSearch();
+});
+searchDialog.addEventListener("close", () => {
+  searchResults.replaceChildren();
+  selectingText = false;
+  resumeRendering();
+});
+
+function showSearchStatus(task, active) {
+  const id = task?.task_id;
+  if (stopFeedbackTaskId !== null && id === stopFeedbackTaskId && !active) {
+    byId("search-control-status").textContent = task.status === "cancelled" ? `Поиск #${id} остановлен.` : "";
+    stopFeedbackTaskId = null;
   }
+  let label = "";
+  if (active) {
+    label = task.execution?.stop_requested ? `Поиск #${id}: остановка принята.` :
+      (task.status === "pending" ? `Поиск #${id} ожидает запуска.` : `Поиск #${id} выполняется.`);
+    if (!task.execution?.stop_requested && task.execution?.collector?.notice?.event === "source_action_required") {
+      label += " Завершите проверку или вход в окне HH.ru.";
+    }
+  }
+  if (searchStatus.textContent !== label) searchStatus.textContent = label;
+  searchStatus.hidden = !label;
 }
 async function pollSearch() {
   if (pollingSearch) return;
@@ -131,20 +133,18 @@ async function pollSearch() {
   let nextPollMs = 15000;
   try {
     const {task} = await api("/api/search-progress");
-    displayedTaskId=task?.task_id || null;
+    latestTask = task;
+    openResults.hidden = !task;
     const active = task && ["pending","running"].includes(task.status);
     nextPollMs = active ? 1000 : 15000;
     byId("stop-search").disabled = !task || !["pending","running"].includes(task.status) || Boolean(task.execution?.stop_requested);
     byId("stop-search").textContent = active && task.execution?.stop_requested ? "Останавливаем…" : "■ Остановить поиск";
     byId("stop-search").title = active ? "Мягкая остановка; полученные результаты сохранятся" : "Поиск не запущен";
-    if (isReadingSelection()) deferredSearch = {task};
-    else {
-      deferredSearch = null;
-      updateSearchPanel(task);
-    }
+    showSearchStatus(task, active);
+    renderSearchResults();
   } catch (_) {
     nextPollMs = 5000;
-    if (!isReadingSelection() && !byId("search-panel").hidden) byId("search-progress-label").textContent = "Не удалось обновить состояние поиска; повторяем подключение…";
+    if (!searchStatus.hidden) searchStatus.textContent = "Не удалось обновить состояние поиска.";
   } finally {
     pollingSearch = false;
     searchTimer = setTimeout(pollSearch,document.hidden ? Math.max(nextPollMs,30000) : nextPollMs);
@@ -168,8 +168,9 @@ function followsLatestMessage() {
 }
 byId("stop-search").addEventListener("click",async () => {
   try {
-    const result=await api("/api/search-stop",{method:"POST",headers:{"Content-Type":"application/json","X-JobRadar-CSRF":csrf},body:JSON.stringify({task_id:displayedTaskId})});
+    const result=await api("/api/search-stop",{method:"POST",headers:{"Content-Type":"application/json","X-JobRadar-CSRF":csrf},body:JSON.stringify({task_id:latestTask?.task_id})});
     byId("search-control-status").textContent=result.summary;
+    if (result.outcome === "requested" || result.outcome === "already_requested") stopFeedbackTaskId = result.task_id;
     await pollSearch();
   } catch (error) { byId("search-control-status").textContent=error.message; }
 });
@@ -195,18 +196,23 @@ function messageNode(message) {
   const label = document.createElement("div"); label.className = "message-label";
   label.textContent = message.role === "user" ? "Вы" : "JobRadar";
   const content = document.createElement("div"); content.className = "message-content";
-  // User, resume and model content are text, never executable HTML.
-  let position = 0;
-  for (const match of message.content.matchAll(/https?:\/\/[^\s<>"']+/g)) {
-    const url = match[0].replace(/[),.;!?]+$/, "");
-    content.append(document.createTextNode(message.content.slice(position, match.index)));
-    const link = document.createElement("a"); link.href = url; link.textContent = url;
-    link.target = "_blank"; link.rel = "noopener noreferrer";
-    content.append(link); position = match.index + url.length;
-  }
-  content.append(document.createTextNode(message.content.slice(position)));
+  appendTextWithLinks(content, message.content);
   body.append(label, content); row.append(avatar, body);
   return row;
+}
+function appendTextWithLinks(content, text) {
+  // User, resume and model content are text, never executable HTML.
+  const fragment = document.createDocumentFragment();
+  let position = 0;
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"']+/g)) {
+    const url = match[0].replace(/[),.;!?]+$/, "");
+    fragment.append(document.createTextNode(text.slice(position, match.index)));
+    const link = document.createElement("a"); link.href = url; link.textContent = url;
+    link.target = "_blank"; link.rel = "noopener noreferrer";
+    fragment.append(link); position = match.index + url.length;
+  }
+  fragment.append(document.createTextNode(text.slice(position)));
+  content.replaceChildren(fragment);
 }
 function profilesView(profiles) {
   const container = byId("profiles"); container.replaceChildren();
@@ -232,7 +238,7 @@ function profilesView(profiles) {
 function updateHistory(history, follow) {
   const existing = new Map([...messages.querySelectorAll("[data-message-id]")]
     .map(node => [Number(node.dataset.messageId), node]));
-  for (const node of messages.querySelectorAll(".pending, [data-search-preview]")) node.remove();
+  for (const node of messages.querySelectorAll(".pending")) node.remove();
   for (const message of history.messages) {
     if (existing.has(message.id)) continue;
     const later = [...existing.keys()].find(id => id > message.id);
@@ -267,6 +273,7 @@ form.addEventListener("submit", async event => {
   event.preventDefault();
   if (busy || !csrf || !input.value.trim()) return;
   const text = input.value.trim(); busy = true; controls(); showError("");
+  if (stopFeedbackTaskId === null) byId("search-control-status").textContent = "";
   byId("empty").hidden = true;
   const pending = messageNode({role:"user", content:text}); pending.classList.add("pending");
   messages.append(pending); showLatestMessage();
