@@ -10,6 +10,7 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, render_template, request, session, stream_with_context
 
+from jobradar import __version__, BUILD_ID
 from jobradar.orchestration.service import Orchestrator
 from jobradar.profiles import ProfileError
 from jobradar.search.trace import context_snapshot
@@ -34,6 +35,8 @@ def session_secret(env_path: Path):
 
 def create_app(database, settings, *, secret_key=None, client_factory=None):
     from jobradar.storage.search import recover_interrupted
+    from jobradar.storage import execution, search as tasks
+    from jobradar.search.service import SearchService
     recover_interrupted(database)
     app = Flask(__name__)
     app.config.update(
@@ -59,9 +62,19 @@ def create_app(database, settings, *, secret_key=None, client_factory=None):
             session.permanent = True
             return instances[session["chat_id"]]
 
+    @app.context_processor
+    def build_info():
+        return {"app_version": __version__, "build_id": BUILD_ID}
+
+    @app.get("/api/version")
+    def version():
+        return jsonify(version=__version__, build=BUILD_ID, entrypoint="jobradar serve")
+
     @app.after_request
     def response_headers(response):
         response.headers["Cache-Control"] = "no-store"
+        response.headers["X-JobRadar-Version"] = __version__
+        response.headers["X-JobRadar-Build"] = BUILD_ID
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -108,6 +121,48 @@ def create_app(database, settings, *, secret_key=None, client_factory=None):
                 history=service.agent.history.public_page(), csrf_token=session["csrf"],
             )
 
+    def csrf_valid():
+        token=request.headers.get("X-JobRadar-CSRF","")
+        origin=request.headers.get("Origin")
+        return (token.isascii() and bool(session.get("csrf")) and hmac.compare_digest(token,session["csrf"])
+                and (origin is None or origin==request.host_url.rstrip("/")))
+
+    @app.post("/api/search-stop")
+    def search_stop():
+        if not csrf_valid():
+            return jsonify(error={"code":"ACCESS_DENIED","message":"Обновите страницу и повторите отправку."}),403
+        body=request.get_json(silent=True)
+        if (not isinstance(body,dict) or set(body)-{"task_id"}
+                or ("task_id" in body and (type(body["task_id"]) is not int or not 0<body["task_id"]<=2**63-1))):
+            return jsonify(error={"code":"VALIDATION_ERROR","message":"Некорректный номер поисковой задачи."}),400
+        from jobradar.search.control import stop
+        service=orchestrator()
+        try:data=stop(service.agent.manager,body.get("task_id"))
+        except ProfileError:
+            return jsonify(error={"code":"ACCESS_DENIED","message":"Поиск недоступен."}),403
+        if data["outcome"]!="no_active":service.agent._discard_pending=True
+        return jsonify(data)
+
+    @app.get("/api/search-progress")
+    def search_progress():
+        raw=request.args.get("task_id")
+        if raw is not None and (not raw.isdecimal() or not 0<int(raw)<=2**63-1):
+            return jsonify(error={"code":"VALIDATION_ERROR","message":"Некорректный номер поиска."}),400
+        service=orchestrator()
+        with database.transaction() as db:
+            execution.recover(db)
+            try:
+                task_id,active=execution.state_for_task(db,service.agent.manager.user_id,int(raw) if raw else None)
+                if task_id is None:return jsonify(task=None)
+                result=tasks.results(db,active,task_id,settings.values["results"]["default_limit"],availability_ttl=settings.values["source"].get("status_check_ttl_seconds",300))
+                result["context_name"]=active["context"]["name"]
+                result["summary"]=SearchService.render_report(result)
+                result.pop("unassessed",None)
+                result.pop("stop_reason",None)
+            except ProfileError:
+                return jsonify(error={"code":"ACCESS_DENIED","message":"Поиск недоступен."}),403
+        return jsonify(task=result)
+
     @app.get("/api/search-diagnostics")
     def search_diagnostics():
         raw = request.args.get("task_id")
@@ -143,8 +198,15 @@ def create_app(database, settings, *, secret_key=None, client_factory=None):
         if len(body["message"]) > 60000:
             return jsonify(error={"code":"MESSAGE_TOO_LONG", "message":"Сообщение должно быть не длиннее 60 000 символов."}), 400
         service = orchestrator()
-        # Synchronous execution, without workers or job queues. A second tab does
-        # not enqueue another turn while the first one is awaiting DeepSeek.
+        from jobradar.search.control import intercept
+        control=intercept(service.agent.manager,body["message"])
+        if control:
+            if control["task_control"]["outcome"]!="no_active":service.agent._discard_pending=True
+            if request.accept_mimetypes.best=="application/x-ndjson":
+                return Response(json.dumps({"event":"answer","data":control},ensure_ascii=False)+"\n",mimetype="application/x-ndjson")
+            return jsonify(control)
+        # Only dialogue turns are serialized, including across local processes.
+        # Background search never owns this lock.
         if not service.lock.acquire(blocking=False):
             return jsonify(error={"code":"CHAT_BUSY", "message":"Дождитесь ответа на предыдущее сообщение."}), 409
         if request.accept_mimetypes.best == "application/x-ndjson":

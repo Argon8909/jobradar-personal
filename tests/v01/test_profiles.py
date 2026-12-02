@@ -80,7 +80,7 @@ class ProfileManagerTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT content FROM messages").fetchone()[0], "История")
 
     def test_general_mode_rejects_active_operations(self):
-        for method, args in [(self.manager.list_contexts,()), (self.manager.create_context,("Новый",)),
+        for method, args in [(self.manager.create_context,("Новый",)),
                              (self.manager.update_profile,({"notes":"x"},)),
                              (self.manager.update_context,({"notes":"x"},)),
                              (self.manager.return_to_general,())]:

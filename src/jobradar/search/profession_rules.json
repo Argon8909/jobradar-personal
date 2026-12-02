@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "families": {
+    "driver": ["водитель"],
+    "systems_analyst": ["системный аналитик"]
+  },
+  "incompatible_pairs": [["driver", "systems_analyst"]]
+}

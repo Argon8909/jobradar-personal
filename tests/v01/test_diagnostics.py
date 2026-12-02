@@ -37,6 +37,7 @@ class DiagnosticsTests(unittest.TestCase):
             replies=iter(['{"value":','{"value":12}'])
             def complete(inner,*args,**kwargs):
                 return {"content":next(inner.replies),"finish_reason":"stop","usage":{"total_tokens":10}}
+        self.settings.values["diagnostics"]["capture_llm"]="all"
         trace=TaskTrace(self.db,1,self.settings)
         llm=StructuredLLM(Client(),self.settings,TaskBudget(self.settings),observer=trace.issue,recorder=trace)
         schema={"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}

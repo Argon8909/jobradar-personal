@@ -46,6 +46,21 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.fake.requests, [])
         self.assertEqual(self.bootstrap()["profiles"], [])
 
+    def test_build_identity_matches_ui_and_does_not_create_session(self):
+        from jobradar import __version__, BUILD_ID
+        response = self.client.get("/api/version")
+        self.assertEqual(response.json, {"version": __version__, "build": BUILD_ID,
+                                         "entrypoint": "jobradar serve"})
+        self.assertEqual(response.headers["X-JobRadar-Build"], BUILD_ID)
+        for path in ("/", "/diagnostics"):
+            html = self.client.get(path).get_data(as_text=True)
+            self.assertIn(__version__, html)
+            self.assertIn(BUILD_ID, html)
+            self.assertIn("?v=" + BUILD_ID, html)
+        with self.db.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM user_sessions").fetchone()[0], 0)
+        self.assertEqual(self.fake.requests, [])
+
     def test_post_without_token_is_rejected_before_any_side_effect(self):
         response = self.client.post("/api/chat",json={"message":"создай профиль"})
         self.assertEqual(response.status_code, 403)

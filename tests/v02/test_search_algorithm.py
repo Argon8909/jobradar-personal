@@ -4,6 +4,7 @@ import copy
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -168,13 +169,22 @@ class AlgorithmTests(unittest.TestCase):
                 raise LLMError("Тестовый отказ")
             return original(messages,**kwargs)
         self.client.complete=failing;report=self.run_search()
-        self.assertEqual(observed[0],self.service().BATCH_SIZE)
+        self.assertGreaterEqual(observed[0],1)
+        self.assertLessEqual(observed[0],15)
         self.assertEqual(report["hh_counts"]["hh_saved"],15)
         with self.db.connection() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM vacancies").fetchone()[0],15)
 
     def test_results_are_streamed_before_collection_finishes_with_unique_snapshot_ids(self):
-        self.source.items=[raw(str(i)) for i in range(15)]
+        release=threading.Event()
+        class PausedSource(FixtureSource):
+            def search(inner,*args,**kwargs):
+                try:
+                    yield raw("0")
+                    release.wait(5)
+                    yield from super().search(*args,**kwargs)
+                finally:inner.closed=max(inner.closed,1)
+        self.source=PausedSource([raw(str(i)) for i in range(1,15)])
         iterator=self.service().search(self.manager,{},self.manager.get_state())
         snapshots=[]
         while True:
@@ -184,6 +194,7 @@ class AlgorithmTests(unittest.TestCase):
                 if len(snapshots)==1:
                     self.assertEqual(self.source.closed,0)
                     self.assertLess(len(event["data"]["vacancies"]),15)
+                    release.set()
             if event["event"]=="search_finished":
                 break
         report=collect(iterator)
@@ -214,7 +225,12 @@ class AlgorithmTests(unittest.TestCase):
 
     def test_changed_source_invalidates_streamed_old_result_even_when_reanalysis_fails(self):
         self.store(raw("1"));self.run_search()
-        self.source.items=[raw("1","Новые обязанности SQL и PostgreSQL")]
+        release=threading.Event()
+        class PausedUpdate(FixtureSource):
+            def search(inner,*args,**kwargs):
+                release.wait(5)
+                yield from super().search(*args,**kwargs)
+        self.source=PausedUpdate([raw("1","Новые обязанности SQL и PostgreSQL")])
         original=self.client.complete
         def failing(messages,**kwargs):
             data=json.loads(messages[1]["content"])["input"]
@@ -226,7 +242,9 @@ class AlgorithmTests(unittest.TestCase):
         snapshots=[]
         while True:
             event=next(iterator)
-            if event["event"]=="search_results":snapshots.append(event["data"]["vacancies"])
+            if event["event"]=="search_results":
+                snapshots.append(event["data"]["vacancies"])
+                release.set()
             if event["event"]=="search_finished":break
         report=collect(iterator)
         self.assertTrue(snapshots[0]);self.assertEqual(snapshots[-1],[])

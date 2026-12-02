@@ -31,9 +31,11 @@ async function sendMessage(text) {
     if (event.event === "search_results") {
       const old = previews.get(data.task_id);
       const unique = [...new Map(data.vacancies.map(item => [item.vacancy_id,item])).values()];
-      if (unique.length) {
-        const text = `Промежуточные результаты поиска #${data.task_id}\n` + unique.map((item,index) =>
-          `${index+1}. ${item.title} — ${item.assessment?.decision || "Оценено"}\n${(item.assessment?.reasoning || "").slice(0,500)}\n${item.url || ""}`).join("\n\n");
+      const uncertain = [...new Map((data.uncertain_vacancies || []).map(item => [item.vacancy_id,item])).values()];
+      if (unique.length || uncertain.length) {
+        let text = `Промежуточные результаты поиска #${data.task_id}\n` + unique.map((item,index) =>
+          `${index+1}. ${item.title} — ${item.assessment?.category || item.assessment?.decision || "Оценено"}\n${(item.assessment?.reasoning || "").slice(0,500)}\n${item.availability_warning || ""}\n${item.url || ""}`).join("\n\n");
+        if (uncertain.length) text += "\n\nНеопределённые — в цель не засчитаны:\n" + uncertain.map(item => `${item.title} — Неопределённая\n${(item.assessment?.reasoning || "").slice(0,500)}\n${item.availability_warning || ""}\n${item.url || ""}`).join("\n\n");
         const node = messageNode({role:"assistant",content:text});
         node.dataset.searchPreview = data.task_id;
         if (old?.isConnected) old.replaceWith(node); else messages.append(node);
@@ -47,6 +49,7 @@ async function sendMessage(text) {
     if (event.event === "answer") {
       completed = true;
       if (data.error) throw new Error(data.answer);
+      if (data.control) byId("search-control-status").textContent=data.answer;
       previews.forEach(node => node.remove());
     }
   }
@@ -61,6 +64,40 @@ async function sendMessage(text) {
     if (!completed) throw new Error("Соединение закрыто до завершения ответа.");
   } finally { reader.releaseLock(); }
 }
+let searchTimer = null, pollingSearch = false, displayedTaskId = null;
+async function pollSearch() {
+  if (pollingSearch) return;
+  pollingSearch = true;
+  clearTimeout(searchTimer);
+  try {
+    const {task} = await api("/api/search-progress");
+    displayedTaskId=task?.task_id || null;
+    byId("search-panel").hidden = !task;
+    byId("stop-search").disabled = !task || !["pending","running"].includes(task.status) || Boolean(task.execution?.stop_requested);
+    if (task) {
+      const collector=task.execution?.collector || {}, analysis=task.execution?.analysis || {};
+      const labels={planning:"планирование",pending:"ожидает",running:"выполняется",completed:"завершён",failed:"ошибка",cancelled:"остановлен"};
+      byId("search-progress-label").textContent = `Поиск #${task.task_id}: ${labels[task.status] || task.status}. ` +
+        `Collector: ${labels[collector.state] || "ожидает"}, сохранено ${collector.hh_saved || 0}. ` +
+        `DeepSeek: ${labels[analysis.state] || "ожидает"}, оценено ${task.counts.evaluated_count}.`;
+      if (task.execution?.stop_requested && ["pending","running"].includes(task.status)) byId("search-progress-label").textContent += " Остановка принята; ждём завершения начатых операций.";
+      if (collector.notice?.event === "source_action_required") byId("search-progress-label").textContent += " Откройте браузер HH.ru и завершите проверку или вход.";
+      byId("search-results").replaceChildren(messageNode({role:"assistant",content:task.summary}));
+    }
+  } catch (_) {
+    if (!byId("search-panel").hidden) byId("search-progress-label").textContent = "Не удалось обновить состояние поиска; повторяем подключение…";
+  } finally {
+    pollingSearch = false;
+    searchTimer = setTimeout(pollSearch,1000);
+  }
+}
+byId("stop-search").addEventListener("click",async () => {
+  try {
+    const result=await api("/api/search-stop",{method:"POST",headers:{"Content-Type":"application/json","X-JobRadar-CSRF":csrf},body:JSON.stringify({task_id:displayedTaskId})});
+    byId("search-control-status").textContent=result.summary;
+    await pollSearch();
+  } catch (error) { byId("search-control-status").textContent=error.message; }
+});
 function showError(message) {
   byId("error-text").textContent = message;
   byId("error").hidden = !message;
@@ -129,6 +166,7 @@ async function refresh() {
   byId("empty").hidden = data.history.messages.length > 0 || data.history.has_more;
   conversation.scrollTop = conversation.scrollHeight;
   conversation.setAttribute("aria-busy", "false"); controls();
+  pollSearch();
 }
 form.addEventListener("submit", async event => {
   event.preventDefault();

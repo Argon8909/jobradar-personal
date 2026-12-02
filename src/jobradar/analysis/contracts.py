@@ -1,5 +1,7 @@
 """Technical output schemas derived from the approved logical data model."""
 
+from jobradar.search.suitability import CATEGORIES
+
 
 def obj(properties, required=()):
     return {"type":"object", "properties":properties, "required":list(required), "additionalProperties":False}
@@ -28,7 +30,7 @@ CARD = obj({
 },("structured_data",))
 ASSESSMENT = obj({
     "relevance_score":{**NUMBER,"description":"Необязательная численная оценка, выше — релевантнее; null при отсутствии достоверного значения."},
-    "decision":{**TEXT,"description":"Краткий вывод о соответствии, включая неизвестные сведения."},
+    "decision":{"enum":list(CATEGORIES),"description":"Категория пригодности, не свободное объяснение. Числовые пороги не применяются."},
     "reasoning":{**TEXT,"minLength":1},
 },("decision","reasoning"))
 TAG = obj({"category":{**TEXT,"pattern":"^[a-z][a-z0-9_]*$"},"name":{**TEXT,"minLength":1},

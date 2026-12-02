@@ -163,7 +163,7 @@ class BrowserChatTests(unittest.TestCase):
         registry = service.agent.dispatcher.registry
         for name in ("search_vacancies","get_search_results","get_vacancy_details"):
             registry.handlers.pop(name)
-        SearchService(self.db,load_settings(ROOT/"config/v0.1.json"),combined,{"hh":DelayedSource([raw()])}).register(registry)
+        SearchService(self.db,load_settings(ROOT/"config/v0.1.json"),combined,{"hh":DelayedSource([raw()])}).register(registry,background=False)
         self.page.locator("#message").fill("Найди одну вакансию")
         self.page.get_by_role("button",name="Отправить сообщение").click()
         try:
@@ -304,7 +304,7 @@ class BrowserChatTests(unittest.TestCase):
         registry=service.agent.dispatcher.registry
         for name in ("search_vacancies","get_search_results","get_vacancy_details"):
             registry.handlers.pop(name)
-        SearchService(self.db,load_settings(ROOT/"config/v0.1.json"),combined,{"hh":PausedSource([raw(str(i)) for i in range(100,110)])}).register(registry)
+        SearchService(self.db,load_settings(ROOT/"config/v0.1.json"),combined,{"hh":PausedSource([raw(str(i)) for i in range(100,110)])}).register(registry,background=False)
         self.page.locator("#message").fill("Найди вакансии")
         self.page.get_by_role("button",name="Отправить сообщение").click()
         try:
@@ -396,7 +396,7 @@ class BrowserChatTests(unittest.TestCase):
         registry = service.agent.dispatcher.registry
         for name in ("search_vacancies","get_search_results","get_vacancy_details"):
             registry.handlers.pop(name)
-        SearchService(self.db,load_settings(ROOT/"config/v0.1.json"),combined,{"hh":FixtureSource([raw()])}).register(registry)
+        SearchService(self.db,load_settings(ROOT/"config/v0.1.json"),combined,{"hh":FixtureSource([raw()])}).register(registry,background=False)
         self.page.locator("#message").fill("Найди вакансию")
         self.page.get_by_role("button",name="Отправить сообщение").click()
         expect(self.page.locator("#messages")).to_contain_text("найдено 1, оценено 0")
@@ -416,7 +416,252 @@ class BrowserChatTests(unittest.TestCase):
         download.value.save_as(destination)
         exported=json.loads(destination.read_text())
         self.assertEqual(exported["task_id"],1)
-        self.assertTrue(any(call.get("response") for call in exported["diagnostics"]["llm_calls"]))
+        self.assertTrue(any(call["status"] == "error" for call in exported["diagnostics"]["llm_calls"]))
+        self.assertFalse(any("response" in call or "request" in call for call in exported["diagnostics"]["llm_calls"]))
+
+
+    def test_suitability_categories_in_stream_and_final_results(self):
+        from dataclasses import replace
+        from jobradar.search.service import SearchService
+        from jobradar.storage import vacancies
+        from test_search_stream import CombinedClient
+        from test_search import FixtureSource, raw
+        service=next(iter(self.app.extensions['jobradar_orchestrators'].values()))
+        manager=service.agent.manager
+        manager.create_profile('Аналитик',authorized=True)
+        state=manager.get_state()
+        with self.db.transaction() as db:
+            for i,(title,category) in enumerate([('Основная вакансия','Перспективная'),
+                    ('Требует уточнения','Неопределённая'),('Скрытая вакансия','Не подходит')]):
+                vid=vacancies.upsert_raw(db,replace(raw(str(i)),title=title))
+                vacancies.save_card_bundle(db,vacancies.get_raw(db,vid),{'structured_data':{'version':1}},[],
+                    {'decision':category,'reasoning':'Объяснение','relevance_score':i},state,1)
+        combined=CombinedClient()
+        combined.dialogue.responses += [intent([('search_vacancies',{})],evidence='Найди'),calls(('s1','search_vacancies',{})),answer('Готово')]
+        service.agent.client=combined
+        release=threading.Event()
+        class DelayedSource(FixtureSource):
+            def search(inner,query,**kwargs):
+                release.wait(10)
+                yield from super().search(query,**kwargs)
+        registry=service.agent.dispatcher.registry
+        for name in ('search_vacancies','get_search_results','get_vacancy_details'):registry.handlers.pop(name)
+        SearchService(self.db,load_settings(ROOT/'config/v0.2.json'),combined,{'hh':DelayedSource([])}).register(registry,background=False)
+        self.page.locator('#message').fill('Найди вакансии')
+        self.page.get_by_role('button',name='Отправить сообщение').click()
+        try:
+            preview=self.page.locator('[data-search-preview]')
+            expect(preview).to_contain_text('Основная вакансия — Перспективная')
+            expect(preview).to_contain_text('Неопределённые — в цель не засчитаны')
+            expect(preview).to_contain_text('Требует уточнения')
+            expect(preview).not_to_contain_text('Скрытая вакансия')
+        finally:release.set()
+        expect(self.page.locator('#messages')).to_contain_text('В цель засчитано: 1')
+        expect(self.page.locator('#messages')).to_contain_text('Неопределённые — требуют уточнения')
+        expect(self.page.locator('[data-search-preview]')).to_have_count(0)
+        expect(self.page.locator('#messages')).not_to_contain_text('Скрытая вакансия')
+        self.page.goto(f'http://127.0.0.1:{self.server.server_port}/diagnostics')
+        expect(self.page.locator('#summary')).to_contain_text('Категории пригодности')
+        expect(self.page.locator('#summary')).to_contain_text('Не подходит')
+
+
+    def test_background_search_keeps_chat_available_and_restores_progress_after_reload(self):
+        from jobradar.search.service import SearchService
+        from test_search_stream import CombinedClient
+        from test_search import FixtureSource, raw
+        service=next(iter(self.app.extensions['jobradar_orchestrators'].values()))
+        service.agent.manager.create_profile('Аналитик',authorized=True)
+        combined=CombinedClient();original=combined.complete
+        entered,release=threading.Event(),threading.Event()
+        def complete(messages,**kwargs):
+            try:data=json.loads(messages[1]['content']).get('input',{})
+            except (ValueError,IndexError):data={}
+            if data.get('mode')=='extract_and_assess':
+                entered.set();release.wait(10)
+            return original(messages,**kwargs)
+        combined.complete=complete
+        combined.dialogue.responses += [intent([('search_vacancies',{})],evidence='Найди'),calls(('s1','search_vacancies',{})),answer('Готово')]
+        service.agent.client=combined
+        registry=service.agent.dispatcher.registry
+        for name in ('search_vacancies','get_search_results','get_vacancy_details'):registry.handlers.pop(name)
+        search=SearchService(self.db,load_settings(ROOT/'config/v0.2.json'),combined,{'hh':FixtureSource([raw(str(i)) for i in range(3)])})
+        search.register(registry)
+        try:
+            self.page.locator('#message').fill('Найди вакансии')
+            self.page.get_by_role('button',name='Отправить сообщение').click()
+            expect(self.page.locator('#messages')).to_contain_text('запущен в фоне')
+            self.assertTrue(entered.wait(5))
+            expect(self.page.locator('#message')).to_be_enabled()
+            expect(self.page.locator('#search-progress-label')).to_contain_text('Collector: завершён, сохранено 3')
+            combined.dialogue.responses += [intent(),answer('Можно обсуждать условия.')]
+            self.page.locator('#message').fill('Обсудим условия')
+            self.page.get_by_role('button',name='Отправить сообщение').click()
+            expect(self.page.locator('#messages')).to_contain_text('Можно обсуждать условия.')
+            self.page.reload()
+            expect(self.page.locator('#message')).to_be_enabled()
+            expect(self.page.locator('#search-progress-label')).to_contain_text('DeepSeek: выполняется')
+            release.set()
+            expect(self.page.locator('#search-progress-label')).to_contain_text('оценено 3')
+            expect(self.page.locator('#search-results')).to_contain_text('В цель засчитано: 3')
+        finally:
+            release.set()
+            with search.background.guard:threads=list(search.background.threads.values())
+            for thread in threads:thread.join(12)
+
+
+    def test_stop_button_remains_available_during_a_slow_dialogue_and_analysis(self):
+        from jobradar.search.service import SearchService
+        from test_search_stream import CombinedClient
+        from test_search import FixtureSource, raw
+        service=next(iter(self.app.extensions['jobradar_orchestrators'].values()))
+        service.agent.manager.create_profile('Аналитик',authorized=True)
+        combined=CombinedClient();original=combined.complete
+        analysis_entered,analysis_release=threading.Event(),threading.Event()
+        dialogue_entered,dialogue_release=threading.Event(),threading.Event()
+        def complete(messages,**kwargs):
+            try:payload=json.loads(messages[1]['content'])
+            except (ValueError,IndexError):payload={}
+            if payload.get('input',{}).get('mode')=='extract_and_assess':
+                analysis_entered.set();analysis_release.wait(10)
+            if payload.get('user_message')=='Обсудим профиль':
+                dialogue_entered.set();dialogue_release.wait(10)
+            return original(messages,**kwargs)
+        combined.complete=complete
+        combined.dialogue.responses += [intent([('search_vacancies',{})],evidence='Найди'),calls(('s1','search_vacancies',{})),answer('Готово'),intent(),answer('Можно обсуждать профиль.')]
+        service.agent.client=combined
+        registry=service.agent.dispatcher.registry
+        for name in ('search_vacancies','get_search_results','get_vacancy_details'):registry.handlers.pop(name)
+        search=SearchService(self.db,load_settings(ROOT/'config/v0.2.json'),combined,{'hh':FixtureSource([raw(str(i)) for i in range(3)])})
+        search.register(registry)
+        try:
+            self.page.locator('#message').fill('Найди вакансии')
+            self.page.get_by_role('button',name='Отправить сообщение').click()
+            expect(self.page.locator('#messages')).to_contain_text('запущен в фоне')
+            self.assertTrue(analysis_entered.wait(5))
+            expect(self.page.locator('#stop-search')).to_be_enabled()
+            self.page.locator('#conversation').evaluate('(el) => {el.scrollTop = 0}')
+            expect(self.page.locator('#stop-search')).to_be_in_viewport()
+            self.page.locator('#message').fill('Обсудим профиль')
+            self.page.get_by_role('button',name='Отправить сообщение').click()
+            self.assertTrue(dialogue_entered.wait(5))
+            expect(self.page.locator('#message')).to_be_disabled()
+            self.page.locator('#stop-search').click()
+            expect(self.page.locator('#search-control-status')).to_contain_text('Остановка поиска #1 принята')
+            expect(self.page.locator('#search-progress-label')).to_contain_text('Остановка принята')
+            self.assertFalse(analysis_release.is_set());self.assertFalse(dialogue_release.is_set())
+            analysis_release.set()
+            expect(self.page.locator('#search-progress-label')).to_contain_text('остановлен')
+            expect(self.page.locator('#search-results')).to_contain_text('Сохранённые результаты доступны')
+            dialogue_release.set()
+            expect(self.page.locator('#messages')).to_contain_text('Можно обсуждать профиль.')
+            self.page.locator('#message').fill('Прекрати поиск')
+            self.page.get_by_role('button',name='Отправить сообщение').click()
+            expect(self.page.locator('#search-control-status')).to_contain_text('Активного поиска нет')
+            self.assertEqual(combined.count('extract_and_assess'),1)
+        finally:
+            analysis_release.set();dialogue_release.set()
+            with search.background.guard:threads=list(search.background.threads.values())
+            for thread in threads:thread.join(12)
+
+
+    def test_context_reset_archive_restore_are_confirmed_and_sqlite_based(self):
+        service=next(iter(self.app.extensions['jobradar_orchestrators'].values()))
+        manager=service.agent.manager
+        manager.create_profile('Аналитик',authorized=True)
+        manager.update_context({'locations':['Россия'],'salary':{'min':180000,'currency':'RUB'}},authorized=True)
+        identifier=manager.get_state()['active_context_id'];args={'context_id':identifier}
+        self.page.reload()
+        def submit(text,responses=()):
+            self.fake.responses += list(responses)
+            self.page.locator('#message').fill(text)
+            self.page.get_by_role('button',name='Отправить сообщение').click()
+            expect(self.page.locator('#message')).to_be_enabled()
+        submit('Сбрось критерии',[intent([('reset_context',args)],evidence='Сбрось'),calls(('c1','reset_context',args)),answer('Сброс выполнен')])
+        expect(self.page.locator('#messages')).to_contain_text('Подтверждаете?')
+        expect(self.page.locator('#messages')).to_contain_text('180 000')
+        self.assertEqual(manager.get_state()['context']['criteria']['salary']['min'],180000)
+        submit('Нет, оставь',[intent(same=False),answer('Оставляем критерии.')])
+        self.assertEqual(manager.get_state()['context']['criteria']['salary']['min'],180000)
+        submit('Архивируй контекст',[intent([('archive_context',args)],evidence='Архивируй'),calls(('c2','archive_context',args)),answer('готово')])
+        expect(self.page.locator('#messages')).to_contain_text('Все сессии, где он активен, перейдут в общий диалог')
+        submit('да')
+        expect(self.page.locator('#context-title')).to_have_text('Общий диалог')
+        self.assertEqual(manager.get_context(identifier)['status'],'archived')
+        submit('Покажи архивные контексты',[intent(),calls(('r1','list_contexts',{'status':'archived','all_profiles':True})),answer('Архива нет')])
+        expect(self.page.locator('#messages')).to_contain_text('в архиве')
+        expect(self.page.locator('#messages')).not_to_contain_text('Архива нет')
+        submit('Восстанови контекст',[intent([('restore_context',args)],evidence='Восстанови'),calls(('c3','restore_context',args)),answer('Переключил')])
+        expect(self.page.locator('#messages')).to_contain_text('Автоматическое переключение не выполнялось')
+        expect(self.page.locator('#context-title')).to_have_text('Общий диалог')
+        self.assertEqual(manager.get_context(identifier)['saved_criteria']['salary']['min'],180000)
+        submit('Сбрось все критерии',[intent([('reset_context',args)],evidence='Сбрось'),calls(('c4','reset_context',args)),answer('готово')])
+        expect(self.page.locator('#messages')).to_contain_text('Подтверждаете?')
+        submit('да')
+        self.assertEqual(manager.get_context(identifier)['saved_criteria'],{'schema_version':1})
+
+
+    def test_repeat_recommendation_warns_if_unverified_and_excludes_confirmed_closed(self):
+        from datetime import datetime, timedelta, timezone
+        from test_search_stream import CombinedClient
+        from test_search import FixtureSource, raw
+        from jobradar.search.service import SearchService
+        from jobradar.sources.base import SourceError
+        service=next(iter(self.app.extensions['jobradar_orchestrators'].values()))
+        service.agent.manager.create_profile('Аналитик',authorized=True)
+        combined=CombinedClient();service.agent.client=combined
+        class StatusSource(FixtureSource):
+            status='available'
+            checks=0
+            def check_status(inner,identifier):
+                inner.checks+=1
+                if isinstance(inner.status,Exception):raise inner.status
+                return inner.status
+        source=StatusSource([raw('500')])
+        registry=service.agent.dispatcher.registry
+        for name in ('search_vacancies','get_search_results','get_vacancy_details'):registry.handlers.pop(name)
+        search=SearchService(self.db,load_settings(ROOT/'config/v0.2.json'),combined,{'hh':source});search.register(registry)
+        def submit():
+            combined.dialogue.responses += [intent([('search_vacancies',{})],evidence='Найди'),calls(('s1','search_vacancies',{})),answer('Готово')]
+            self.page.locator('#message').fill('Найди вакансии')
+            self.page.get_by_role('button',name='Отправить сообщение').click()
+            expect(self.page.locator('#message')).to_be_enabled()
+        def expire():
+            with self.db.transaction() as db:
+                db.execute('UPDATE vacancies SET last_checked_at=?,fetched_at=?',((datetime.now(timezone.utc)-timedelta(days=2)).isoformat(),)*2)
+        try:
+            submit();expect(self.page.locator('#search-results')).to_contain_text('В цель засчитано: 1')
+            expect(self.page.locator('#search-progress-label')).to_contain_text('Поиск #1: завершён')
+            source.items=[];source.status=SourceError('CAPTCHA','Тест');expire()
+            submit();expect(self.page.locator('#search-results')).to_contain_text('Поиск #2')
+            expect(self.page.locator('#search-results')).to_contain_text('Доступность на HH.ru не подтверждена')
+            expect(self.page.locator('#search-progress-label')).to_contain_text('Поиск #2: завершён')
+            source.status='closed';expire()
+            submit();expect(self.page.locator('#search-results')).to_contain_text('Поиск #3')
+            expect(self.page.locator('#search-results')).to_contain_text('В цель засчитано: 0')
+            expect(self.page.locator('#search-results')).not_to_contain_text('https://hh.ru/vacancy/500')
+            self.assertEqual(source.checks,2);self.assertEqual(combined.count('extract_and_assess'),1)
+        finally:
+            with search.background.guard:threads=list(search.background.threads.values())
+            for thread in threads:thread.join(12)
+
+
+    def test_hh_200_archive_banner_is_closed_but_description_quote_is_not(self):
+        from jobradar.sources.hh import HHAdapter, extract, confirmed_closed
+        from jobradar.sources.base import SourceError
+        self.page.goto('about:blank')
+        self.page.set_content('<h1>Системный аналитик</h1><h2>Вакансия в архиве</h2><div class="vacancy-description">SQL</div>')
+        self.assertTrue(confirmed_closed(self.page))
+        with self.assertRaises(SourceError) as error:extract(self.page,'1')
+        self.assertEqual(error.exception.code,'VACANCY_CLOSED')
+        self.page.set_content('<h1>Системный аналитик</h1><div class="vacancy-description"><h2>Вакансия в архиве</h2>Это цитата. SQL</div>')
+        self.assertFalse(confirmed_closed(self.page))
+        self.assertIn('SQL',extract(self.page,'1').description)
+        self.context.route('https://hh.ru/**',lambda route:route.fulfill(status=200,content_type='text/html; charset=utf-8',body='<h1>Вакансия в архиве</h1>'))
+        @contextmanager
+        def browser():yield self.context
+        adapter=HHAdapter(load_settings(ROOT/'config/v0.2.json'))
+        with patch.object(adapter,'_browser',browser):
+            self.assertEqual(adapter.controlled_check_status('1',deadline=time.monotonic()+3,before_operation=lambda:None),'closed')
 
 
 

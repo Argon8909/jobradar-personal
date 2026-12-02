@@ -126,3 +126,50 @@ def completed(name,description):
                     "update_context":("Обновить условия поиска","Условия поиска обновлены")}
     before,after = replacements.get(name,("", ""))
     return "Выполнено.\n" + (after+description[len(before):] if before and description.startswith(before) else description)
+
+
+_CONTEXT_LABELS={"clear_context":"Очистить выбранные критерии","reset_context":"Сбросить все критерии",
+                 "archive_context":"Архивировать контекст","restore_context":"Восстановить контекст"}
+
+
+def stored_criteria(data):
+    import json
+    try:lines=criteria_lines(data)
+    except (ValueError,TypeError,KeyError):
+        lines=[f"{key}: {json.dumps(value,ensure_ascii=False)}" for key,value in data.items() if key!="schema_version"]
+    else:
+        known={"schema_version","target_roles","locations","work_formats","salary","experience_level","preferences","restrictions","notes"}
+        lines += [f"Сохранённый параметр {key}: {json.dumps(value,ensure_ascii=False)}" for key,value in data.items() if key not in known]
+    lines=[line.replace("Пожелание по зарплате: снять","Зарплатное ограничение не задано").replace("Зарплата: без изменений","Зарплатное ограничение не задано") for line in lines]
+    return "\n".join(lines) or "Дополнительные критерии не сохранены; применяются стандартные параметры конфигурации."
+
+
+def context_data(data):
+    rows=data.get("contexts",[data] if "context_id" in data else [])
+    lines=["Сохранённые данные SQLite. Активный контекст: " + str(data.get("active_context_id") or "не выбран") + "."]
+    if not rows:lines.append("Контекстов по выбранным условиям нет.")
+    for row in rows:
+        label={"active":"доступен","archived":"в архиве"}.get(row["status"],row["status"])
+        lines.append(f"#{row['context_id']} «{row.get('name') or 'Без названия'}» — {label}" + ("; активен" if row.get('is_active') else ""))
+        lines.append("Сохранённые критерии: " + stored_criteria(row.get("saved_criteria",{})))
+    lines.append("Отсутствующие условия не добавляются. Стандартный период публикации при необходимости берётся из конфигурации.")
+    if data.get("action"):
+        lines.insert(0,_CONTEXT_LABELS[data["action"]] + (": выполнено." if data.get("changed") else ": изменений нет."))
+        lines.append("Профиль, история, вакансии, карточки и оценки сохранены.")
+        if data['action']=='restore_context':lines.append("Автоматическое переключение не выполнялось.")
+    return "\n".join(lines)
+
+
+def context_confirmation(preview):
+    action=preview['action']
+    lines=[f"{_CONTEXT_LABELS[action]} #{preview['context_id']} «{preview.get('name') or 'Без названия'}».",
+           "Сейчас (SQLite): " + stored_criteria(preview['before'])]
+    if action in ('clear_context','reset_context'):
+        lines.append("После: " + stored_criteria(preview['after']))
+        if preview['assessments_will_be_stale']:lines.append("Критерии изменятся; прежние персональные оценки станут неактуальными. Общие карточки не пересоздаются из-за сброса.")
+    if action=='archive_context':
+        lines.append("Контекст исчезнет из обычного выбора. Все сессии, где он активен, перейдут в общий диалог. Критерии сохранятся.")
+    if action=='restore_context':lines.append("Критерии сохранятся; автоматического переключения не будет.")
+    lines.append("Профиль, история поиска и диалога, вакансии, карточки и оценки не удаляются.")
+    lines.append("Подтверждаете?")
+    return "\n".join(lines)

@@ -58,6 +58,11 @@ class Database:
         # sqlite3 creates the file only during this explicit initialization operation.
         with closing(sqlite3.connect(self.path)) as initial:
             initial.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
+            version=initial.execute("PRAGMA user_version").fetchone()[0]
+            application_id=initial.execute("PRAGMA application_id").fetchone()[0]
+            empty=not initial.execute("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone()
+            if (version==SCHEMA_VERSION and application_id==APPLICATION_ID) or (not version and not application_id and empty):
+                initial.execute("PRAGMA journal_mode = WAL")
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             application_id = db.execute("PRAGMA application_id").fetchone()[0]
@@ -65,6 +70,7 @@ class Database:
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             ).fetchall()
             if version == SCHEMA_VERSION and application_id == APPLICATION_ID:
+                self._execution_guards(db)
                 return
             if existing or version or application_id:
                 raise SchemaError("Existing schema is not JobRadar v0.1; choose a new database path")
@@ -82,3 +88,13 @@ class Database:
             db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             db.execute("INSERT INTO users(id, name) VALUES (1, 'Локальный пользователь')")
+            self._execution_guards(db)
+
+    @staticmethod
+    def _execution_guards(db):
+        statement = ""
+        for line in files("jobradar.storage").joinpath("execution.sql").read_text(encoding="utf-8").splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                db.execute(statement)
+                statement = ""

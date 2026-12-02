@@ -11,6 +11,7 @@ from jobradar.llm.client import LLMError
 from jobradar.storage import vacancies as repository
 from .contracts import ASSESSMENT, CARD, EXTRACTION, PLANNER_OUTPUT, RESOLUTION, TAG
 from .errors import AnalysisError
+from .geography import change_intent
 from jobradar.search.budget import SearchStop
 from jobradar.search.period import assessment_criteria, validate_period
 
@@ -74,7 +75,7 @@ class StructuredLLM:
                     # Validator messages can contain private source/model data.
                     path = "/" + "/".join(str(part).replace("~","~0").replace("/","~1") for part in invalid.absolute_path)
                     error = AnalysisError("LLM_SCHEMA_INVALID",stage,"Ответ модели нарушает схему данных.",path=path,rule=invalid.validator,
-                        details={"explanation":str(invalid.message)[:3000],"expected":invalid.validator_value})
+                        details={"validator":invalid.validator,"schema_path":"/" + "/".join(map(str,invalid.absolute_schema_path))})
                 else:
                     try:
                         if check:
@@ -118,9 +119,12 @@ class SearchPlanner:
                                    if name.strip().casefold() not in remote}
         change = output.get("geography_change")
         if change:
-            if not request or not change["evidence"].strip() or change["evidence"] not in request:
-                raise SearchStop("LOCATION_CLARIFICATION","Не удалось подтвердить изменение географии текущим запросом. Уточните нужные регионы; условия не изменены.")
-            if normalize(change["locations"]) != normalize(criteria.get("locations",[])):
+            if not change_intent(request,change,state["profile"]["profile_data"],criteria):
+                self.llm.note("LOCATION_CHANGE_IGNORED","search_planner",
+                              "Предложение смены географии не подтверждено явным намерением; действующие регионы сохранены.",
+                              details={"context_id":state["active_context_id"]})
+                output.pop("geography_change",None)
+            elif normalize(change["locations"]) != normalize(criteria.get("locations",[])):
                 raise SearchStop("LOCATION_CLARIFICATION",
                     "Вы запросили географию, отличную от сохранённой географии активного контекста. "
                     "Разовая смена пока не поддерживается; нужно ли сохранить новые регионы в этом контексте? "

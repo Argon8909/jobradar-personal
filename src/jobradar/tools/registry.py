@@ -6,9 +6,10 @@ from importlib.resources import files
 
 DEFINITIONS = {item["function"]["name"]: item for item in
                json.loads(files("jobradar.tools").joinpath("definitions.json").read_text(encoding="utf-8"))}
-GENERAL = frozenset(("list_profiles", "create_profile", "switch_context"))
+GENERAL = frozenset(("list_profiles", "create_profile", "switch_context", "list_contexts", "get_context",
+                     "clear_context", "reset_context", "archive_context", "restore_context"))
 ACTIVE = frozenset(DEFINITIONS) - {"create_profile"}
-READ_ONLY = frozenset(("list_profiles", "list_contexts", "get_search_results", "get_vacancy_details"))
+READ_ONLY = frozenset(("list_profiles", "list_contexts", "get_context", "get_search_results", "get_vacancy_details"))
 
 
 def allowed_names(state):

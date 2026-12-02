@@ -89,7 +89,17 @@ def text(page, selectors):
     return None
 
 
+def confirmed_closed(page):
+    # Site status banners/headings are proof; a mention inside the job description is not.
+    return page.evaluate(r"""() => [...document.querySelectorAll(
+      '[data-qa="vacancy-archive-warning"], [data-qa="vacancy-archive-title"], [data-qa="vacancy-archived"], [data-qa="vacancy-status"], h1, h2'
+    )].some(el => !el.closest('[data-qa="vacancy-description"], .vacancy-description') &&
+      /^(?:эта\s+)?вакансия\s+(?:находится\s+)?(?:в архиве|закрыта|больше не активна)(?:$|[\s.!:])/iu.test((el.innerText || '').trim()))""")
+
+
 def extract(page, external_id):
+    if confirmed_closed(page):
+        raise SourceError("VACANCY_CLOSED","Объявление подтверждённо закрыто или находится в архиве.")
     fallback = job_posting(page)
     title = text(page,['[data-qa="vacancy-title"]','h1'])
     description = text(page,['[data-qa="vacancy-description"]','.vacancy-description'])
@@ -135,6 +145,7 @@ class HHAdapter:
         self.settings = settings
         self.profile_path = settings.database_path.parent / "browser-hh"
         self.areas = dict(AREA_IDS)
+        self._operations = threading.local()
 
     @contextmanager
     def _browser(self, *, headless=None):
@@ -167,6 +178,10 @@ class HHAdapter:
                 if attempt == retries or (deadline is not None and time.monotonic() >= deadline):
                     raise
 
+    def _admit(self):
+        callback=getattr(self._operations,"before",None)
+        if callback:callback()
+
     def _goto_once(self, page, url, deadline=None):
         timeout = self.settings.values["source"]["page_timeout_seconds"] * 1000
         if deadline is not None:
@@ -174,6 +189,7 @@ class HHAdapter:
             if remaining <= 0:
                 raise SourceError("TIMEOUT","Достигнут предел времени поиска.")
             timeout = min(timeout,max(1,int(remaining * 1000)))
+        self._admit()
         response = page.goto(url,wait_until="domcontentloaded",timeout=timeout)
         if challenge(page):
             raise SourceError("CAPTCHA","HH.ru запросил проверку пользователя.")
@@ -197,6 +213,7 @@ class HHAdapter:
         until = min(deadline,time.monotonic()+seconds)
         yield SourceEvent("source_action_required",code,message + " Завершите проверку или вход в открытом окне HH.ru; поиск продолжится автоматически.",stage="source_navigation")
         while time.monotonic() < until:
+            self._admit()
             if not challenge(page) and not authentication_required(page):
                 response = self._goto(page,url,deadline)
                 yield SourceEvent("source_resumed","SOURCE_RESUMED","Проверка завершена, продолжаем поиск.",stage="source_navigation")
@@ -239,20 +256,25 @@ class HHAdapter:
         try:
             yield from self._navigate(page,"https://hh.ru/search/vacancy/advanced",deadline)
             control = page.locator('[data-qa="advanced-search-region-selectFromList"], [data-qa="serp__novafilter-regions"]').first
+            self._admit()
             control.click(timeout=self._content_timeout(deadline))
             dialog = page.get_by_role("dialog")
             field = dialog.get_by_role("textbox").first
             if field.count():
+                self._admit()
                 field.fill(name,timeout=self._content_timeout(deadline))
             choice = dialog.get_by_role("checkbox",name=name,exact=True)
             choice.first.wait_for(state="attached",timeout=self._content_timeout(deadline))
             if choice.count() == 1:
                 value = choice.get_attribute("value")
+                self._admit()
                 choice.check(timeout=self._content_timeout(deadline))
                 if value and value.isdecimal():
                     self.areas[normalized] = value
                 else:
+                    self._admit()
                     dialog.get_by_role("button",name=re.compile("Выбрать|Применить|Готово")).first.click(timeout=self._content_timeout(deadline))
+                    self._admit()
                     page.locator('[data-qa="advanced-search-submit-button"]').click(timeout=self._content_timeout(deadline))
                     page.wait_for_url("**/search/vacancy?**",timeout=self._content_timeout(deadline))
                     ids = parse_qs(urlparse(page.url).query).get("area",[])
@@ -266,6 +288,14 @@ class HHAdapter:
             # No silent claim that an unrecognized hard filter was applied.
             raise SourceError("AREA_UNSUPPORTED",f"Не удалось определить географию HH.ru: {name}. Уточните название региона.")
         return self.areas[normalized]
+
+    def controlled_search(self, query, *, before_operation, **options):
+        self._operations.before=before_operation
+        try:
+            self._admit()
+            yield from self.search(query,**options)
+        finally:
+            self._operations.before=None
 
     def search(self, query, *, limit, deadline, seen=None):
         task_seen = seen if seen is not None else set()
@@ -316,6 +346,8 @@ class HHAdapter:
                         response = yield from self._navigate(detail_page,url,deadline)
                         if response and response.status in (404,410):
                             raise SourceError("VACANCY_CLOSED","Объявление недоступно или удалено.")
+                        if confirmed_closed(detail_page):
+                            raise SourceError("VACANCY_CLOSED","Объявление находится в архиве.")
                         try:
                             self._wait_content(detail_page,deadline)
                         except SourceError as exc:
@@ -332,16 +364,29 @@ class HHAdapter:
                         yield SourceEvent("source_warning",exc.code,str(exc),external_id,url,"source_extraction")
                 page_number += 1
 
-    def fetch_details(self, external_id):
+    def fetch_details(self, external_id, *, deadline=None):
         if not str(external_id).isdigit():
             raise SourceError("VALIDATION_ERROR","Некорректный ID вакансии HH.ru.")
         with self._browser() as context:
             page = context.new_page()
-            response = self._goto(page,f"https://hh.ru/vacancy/{external_id}")
+            response = self._goto(page,f"https://hh.ru/vacancy/{external_id}",deadline)
             if response and response.status in (404,410):
                 raise SourceError("VACANCY_CLOSED","Объявление недоступно.")
-            self._wait_content(page,time.monotonic()+self.settings.values["source"]["page_timeout_seconds"])
+            if confirmed_closed(page):
+                raise SourceError("VACANCY_CLOSED","Объявление находится в архиве.")
+            self._wait_content(page,deadline or time.monotonic()+self.settings.values["source"]["page_timeout_seconds"])
             return extract(page,external_id)
+
+    def controlled_check_status(self,external_id,*,deadline,before_operation):
+        self._operations.before=before_operation
+        try:
+            self._admit()
+            self.fetch_details(external_id,deadline=deadline)
+            return "available"
+        except SourceError as exc:
+            if exc.code=="VACANCY_CLOSED":return "closed"
+            raise
+        finally:self._operations.before=None
 
     def check_status(self, external_id):
         try:

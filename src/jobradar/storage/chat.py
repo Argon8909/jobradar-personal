@@ -6,15 +6,44 @@ class ChatHistory:
     def __init__(self, manager):
         self.manager = manager
 
-    def append(self, messages, context_id):
+    def append(self, messages, context_id, *, model_replay=True):
         with self.manager.database.transaction() as db:
-            self.manager._session(db)
+            session=self.manager._session(db)
+            scope=self._scope(db,session,context_id)
             if context_id is not None:
                 self.manager._owned_context(db, context_id)
             for message in messages:
                 db.execute("INSERT INTO messages(user_id,session_id,context_id,role,content) VALUES (?,?,?,?,?)",
                            (self.manager.user_id, self.manager.session_id, context_id, message["role"],
-                            json.dumps({"format":"jobradar.chat.v1","message":message}, ensure_ascii=False)))
+                            json.dumps({"format":"jobradar.chat.v1","message":message,"scope":scope,"model_replay":model_replay}, ensure_ascii=False)))
+
+    def _scope(self,db,session,context_id):
+        context=self.manager._owned_context(db,context_id) if context_id is not None else None
+        profile=db.execute("SELECT revision FROM user_profiles WHERE id=?",(context["profile_id"],)).fetchone() if context else None
+        return {"session_id":self.manager.session_id,"context_id":context_id,"epoch":session["updated_at"],
+                "criteria_revision":context["criteria_revision"] if context else None,
+                "profile_revision":profile[0] if profile else None}
+
+    def model_messages(self,token_budget=4096):
+        from jobradar.dialogue.history import select_turns
+        with self.manager.database.connection() as db:
+            session=self.manager._session(db)
+            scope=self._scope(db,session,session["active_context_id"])
+            rows=db.execute("SELECT role,content FROM messages WHERE user_id=? AND session_id=? "
+                            "AND role IN ('user','assistant') ORDER BY id DESC LIMIT 240",
+                            (self.manager.user_id,self.manager.session_id)).fetchall()
+        messages=[]
+        for row in rows:
+            try:envelope=json.loads(row["content"])
+            except (TypeError,ValueError):break
+            if not isinstance(envelope,dict) or envelope.get("format")!="jobradar.chat.v1" or envelope.get("scope")!=scope:
+                break  # Legacy/other epoch/revision is visible in the UI, never guessed into LLM scope.
+            if not envelope.get("model_replay",True):break
+            message=envelope.get("message",{})
+            if (isinstance(message,dict) and message.get("role")==row["role"]
+                    and isinstance(message.get("content"),str) and message["content"]):
+                messages.append({"role":message["role"],"content":message["content"]})
+        return select_turns(list(reversed(messages)),token_budget)
 
     def read(self, limit=60):
         with self.manager.database.transaction() as db:

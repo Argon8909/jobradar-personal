@@ -34,6 +34,8 @@ function render() {
   paragraph(el("summary"),`Поиск #${report.task_id} · ${report.status}${report.is_partial ? " · частично" : ""} · найдено ${c.found_count} · оценено ${c.evaluated_count} · без оценки ${report.unassessed_count}`);
   paragraph(el("summary"),`Создан: ${report.created_at || "—"}; завершён: ${report.completed_at || "—"}`);
   if (report.stop_reason) paragraph(el("summary"),`Причина завершения: ${report.stop_reason}`);
+  if (report.category_counts) json(el("summary"),"Категории пригодности (в цель входят Подходит и Перспективная)",report.category_counts);
+  if (report.execution) json(el("summary"),"Фоновые этапы Collector и DeepSeek",report.execution);
   const trace=report.diagnostics;
   if (trace?.context_at_start) json(el("summary"),"Профиль, контекст и география на старте",trace.context_at_start);
   else paragraph(el("summary"),"Снимок контекста на старте не сохранён: текущие условия могли измениться после этого поиска.");

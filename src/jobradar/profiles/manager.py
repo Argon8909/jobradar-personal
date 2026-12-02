@@ -7,11 +7,13 @@ from jobradar.storage import profiles as repository
 
 from .contracts import ProfileError, validate, validate_profile_fields
 from jobradar.search.period import ATTRIBUTE, stored_period
+from jobradar.storage.execution import assert_idle
+from .contexts import ContextOperations, status, usable
 
 _UNSET = object()
 
 
-class ProfileManager:
+class ProfileManager(ContextOperations):
     """user_id/session_id and authorized originate in trusted application code.
 
     They are never arguments supplied by the LLM. This service verifies persisted
@@ -62,7 +64,9 @@ class ProfileManager:
         session = self._session(db)
         if session["active_context_id"] is None:
             raise ProfileError("ACTIVE_CONTEXT_REQUIRED", "Select a search context first")
-        return self._owned_context(db, session["active_context_id"])
+        row=self._owned_context(db, session["active_context_id"])
+        usable(row)
+        return row
 
     @staticmethod
     def _authorize(authorized):
@@ -81,7 +85,8 @@ class ProfileManager:
     def _context_summary(row, active_id):
         return {"context_id": row["id"], "name": row["title"],
                 "summary": json.loads(row["criteria"] or "{}").get("notes"),
-                "is_active": row["id"] == active_id}
+                "is_active": row["id"] == active_id,"status":status(row),"profile_id":row["profile_id"],
+                "saved_criteria":json.loads(row["criteria"] or "{}")}
 
     def get_state(self):
         with self.database.transaction() as db:
@@ -118,6 +123,7 @@ class ProfileManager:
         self._authorize(authorized)
         data = {**arguments.get("profile_data", {}), "profession": profession, "schema_version": 1}
         with self.database.transaction() as db:
+            assert_idle(db,self.user_id)
             if self._session(db)["active_context_id"] is not None:
                 raise ProfileError("TOOL_NOT_ALLOWED", "Return to general dialogue before creating a profile")
             profile_id = repository.create_profile(db, self.user_id, data)
@@ -130,8 +136,10 @@ class ProfileManager:
         validate("switch_context", {"context_id": context_id})
         self._authorize(authorized)
         with self.database.transaction() as db:
+            assert_idle(db,self.user_id)
             self._session(db)
             context = self._owned_context(db, context_id)
+            usable(context)
             repository.activate(db, self.session_id, context_id)
             return {"active_context_id": context_id, "profile_id": context["profile_id"],
                     "context_name": context["title"]}
@@ -139,16 +147,24 @@ class ProfileManager:
     def return_to_general(self, *, authorized=False):
         self._authorize(authorized)
         with self.database.transaction() as db:
+            assert_idle(db,self.user_id)
             self._active(db)
             repository.activate(db, self.session_id, None)
             return {"active_context_id": None}
 
-    def list_contexts(self):
+    def list_contexts(self,all_profiles=False,status="active"):
+        arguments=validate("list_contexts",{"all_profiles":all_profiles,"status":status})
         with self.database.transaction() as db:
-            active = self._active(db)
-            return {"profile_id": active["profile_id"],
-                    "contexts": [self._context_summary(row, active["id"])
-                                 for row in repository.contexts(db, active["profile_id"])]}
+            session=self._session(db)
+            profile_id=None
+            if session["active_context_id"] is not None and not arguments["all_profiles"]:
+                profile_id=self._active(db)["profile_id"]
+            rows=db.execute("SELECT c.* FROM search_contexts c JOIN user_profiles p ON p.id=c.profile_id "
+                            "WHERE p.user_id=? AND (? IS NULL OR c.profile_id=?) ORDER BY c.id",(self.user_id,profile_id,profile_id)).fetchall()
+            from .contexts import status as context_status
+            return {"source":"SQLite","profile_id":profile_id,"active_context_id":session["active_context_id"],
+                "contexts":[self._context_summary(row,session["active_context_id"]) for row in rows
+                            if status=="all" or context_status(row)==status]}
 
     def create_context(self, name, criteria=_UNSET, *, authorized=False):
         arguments = {"name": name}
@@ -162,6 +178,7 @@ class ProfileManager:
         except ValueError as error:
             raise ProfileError("VALIDATION_ERROR",str(error)) from None
         with self.database.transaction() as db:
+            assert_idle(db,self.user_id)
             active = self._active(db)
             context_id = repository.create_context(db, active["profile_id"], name, data)
             repository.activate(db, self.session_id, context_id)
@@ -173,6 +190,7 @@ class ProfileManager:
         validate_profile_fields(changes)
         self._authorize(authorized)
         with self.database.transaction() as db:
+            assert_idle(db,self.user_id)
             active = self._active(db)
             profile = repository.profile(db, active["profile_id"])
             self._revision(profile["revision"], expected_revision)
@@ -188,6 +206,7 @@ class ProfileManager:
         changes = validate("update_context", {"changes": changes})["changes"]
         self._authorize(authorized)
         with self.database.transaction() as db:
+            assert_idle(db,self.user_id)
             active = self._active(db)
             self._revision(active["criteria_revision"], expected_revision)
             old = json.loads(active["criteria"])

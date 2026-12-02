@@ -99,8 +99,8 @@ class GeographyRegressions(unittest.TestCase):
     def test_geography_change_requires_evidence_from_current_turn(self):
         self.change={'locations':['Казахстан'],'evidence':'в Казахстане'}
         before=self.manager.get_state();report=self.run_search()
-        self.assertEqual(self.source.requests,[])
-        self.assertIn('LOCATION_CLARIFICATION',report['stop_reason'])
+        self.assertEqual(self.source.requests[0]['areas'],['Россия'])
+        self.assertTrue(any(i['code']=='LOCATION_CHANGE_IGNORED' for i in report['diagnostics']['issues']))
         self.assertEqual(self.manager.get_state(),before)
 
     def test_unresolved_saved_group_still_requires_clarification(self):
@@ -138,7 +138,7 @@ class GeographyRegressions(unittest.TestCase):
         self.assertFalse(any('response' in call for call in diagnostic['diagnostics']['llm_calls']))
 
     def test_delete_tools_are_absent_and_cannot_be_registered(self):
-        self.assertEqual(len(DEFINITIONS),11)
+        self.assertEqual(len(DEFINITIONS),16)
         self.assertFalse(any('delete' in name or 'remove' in name for name in DEFINITIONS))
         for name in ['delete_profile','delete_context']:
             with self.assertRaises(ValueError):ToolRegistry().register(name,lambda *args:None)

@@ -265,7 +265,8 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(loaded["unassessed"][0]["path"],"/assessment/reasoning")
         diagnostic_file = self.db.path.parent / "search-diagnostics" / f"task-{report['task_id']}.json"
         logged = json.loads(diagnostic_file.read_text())
-        self.assertTrue(any(call.get("response") for call in logged["llm_calls"] if call["status"] == "error"))
+        self.assertTrue(any(call["status"] == "error" for call in logged["llm_calls"]))
+        self.assertFalse(any("response" in call or "request" in call for call in logged["llm_calls"]))
 
     def test_one_structural_repair_recovers_core_within_total_call_budget(self):
         original = self.client.complete
@@ -359,8 +360,12 @@ class SearchTests(unittest.TestCase):
         self.client.target = 3
         self.source.items = [SourceEvent("source_warning","VACANCY_UNREADABLE","Нет полного текста.","99","https://hh.ru/vacancy/99","source_extraction"),raw()]
         iterator = self.service().search(self.manager,{},self.manager.get_state())
-        events = [next(iterator),next(iterator)]
-        report = collect(iterator)
+        events = []
+        while True:
+            try: events.append(next(iterator))
+            except StopIteration as done:
+                report = done.value
+                break
         self.assertEqual(report["counts"]["evaluated_count"],1)
         self.assertEqual(report["diagnostics"]["metrics"]["source_skipped"],1)
         self.assertIn("source_warning",[event["event"] for event in events])
@@ -404,7 +409,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(self.manager.get_state(),before)
         with self.db.connection() as db:
             plan = json.loads(db.execute("SELECT search_queries FROM search_tasks").fetchone()[0])
-        self.assertEqual(set(plan),{"version","queries","publication_period"})
+        self.assertEqual(set(plan),{"version","queries","publication_period","execution"})
 
     def test_results_and_details_are_context_scoped(self):
         service = self.service(); report = self.run_search(service=service)
@@ -449,7 +454,7 @@ class SearchTests(unittest.TestCase):
     def test_recovery_does_not_leave_running_tasks_after_restart(self):
         self.run_search()
         with self.db.transaction() as db:
-            db.execute("UPDATE search_tasks SET state='running',completed_at=NULL")
+            db.execute("UPDATE search_tasks SET state='running',completed_at=NULL,search_queries=json_set(search_queries,'$.execution.lease_until',0)")
         tasks.recover_interrupted(self.db)
         with self.db.connection() as db:
             row = db.execute("SELECT state,is_partial,stop_reason FROM search_tasks").fetchone()

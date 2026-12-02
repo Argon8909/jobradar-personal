@@ -7,3 +7,5 @@
 @media(prefers-reduced-motion:reduce){.conversation{scroll-behavior:auto}}
 .diagnostics-nav{padding:8px 24px;text-align:right;font-size:12px}.diagnostics-nav a{color:#526c3c}
 .search-diagnostics{flex-shrink:0;max-height:30vh;overflow:auto;padding:12px 24px;border-bottom:1px solid var(--line);font-size:12px;line-height:1.6;overflow-wrap:anywhere}.search-diagnostics[hidden]{display:none}.search-diagnostics summary{cursor:pointer;font-weight:600}.search-diagnostics p{margin:8px 0}.search-diagnostics a{color:#4d6b39}
+
+.diagnostics-nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0;flex-wrap:wrap}.diagnostics-nav button{padding:9px 13px;border:1px solid #b1bba4;border-radius:8px;background:#fff;color:var(--ink)}.diagnostics-nav button:not(:disabled){border-color:#a34b38;color:#8e3828;background:#fff3ec}#build-info{overflow-wrap:anywhere}

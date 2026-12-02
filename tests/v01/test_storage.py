@@ -138,7 +138,7 @@ class StorageTests(unittest.TestCase):
     def test_task_membership_is_independent_and_unique(self):
         with self.database.transaction() as db:
             self.graph(db)
-            db.execute("INSERT INTO search_tasks(id,context_id) VALUES (2,1)")
+            db.execute("INSERT INTO search_tasks(id,context_id,state) VALUES (2,1,'completed')")
             db.executemany("INSERT INTO task_vacancies VALUES (?,1,'database')", [(1,),(2,)])
         with self.assertRaises(sqlite3.IntegrityError):
             with self.database.transaction() as db:

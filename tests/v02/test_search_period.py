@@ -171,7 +171,7 @@ class Stage3SearchTests(unittest.TestCase):
         r=self.search()
         self.assertEqual(r['eligibility_counts']['availability_unconfirmed'],1)
         self.assertEqual(r['vacancies'][0]['availability'],'unconfirmed')
-        self.assertIn('повторно не проверялась',r['summary'])
+        self.assertIn('не подтверждена',r['summary'])
 
     def test_disabled_age_still_excludes_confirmed_closed(self):
         self.store(replace(raw('1'),published_at='2020-01-01'))

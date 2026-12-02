@@ -2,14 +2,18 @@
 
 import re
 from .period import date_state
+from .professions import profession_rules
 
 
-def preliminary_mismatch(raw, criteria, card=None, period=None):
+def preliminary_mismatch(raw, criteria, card=None, period=None, profession=None):
     """Shared gate before any paid operation. Missing evidence never means no."""
     if raw.get("status") in ("closed","archived"):
         return "Объявление подтверждённо закрыто."
     if period and date_state(raw,period) == "excluded":
         return "Дата публикации вне выбранного периода."
+    mismatch = profession_rules().mismatch(raw,criteria,profession,card)
+    if mismatch:
+        return mismatch
     if card is not None:
         return hard_mismatch(card,criteria)
     # Only an explicit, standalone field is proof. Mentions of an office in

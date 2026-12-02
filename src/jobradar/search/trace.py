@@ -65,7 +65,7 @@ class TaskTrace:
         call["capture_mode"] = self.options.get("capture_llm","errors")
         call["parameters"] = self.llm_options
         capture = self.options.get("capture_llm","errors")
-        if capture == "all" or capture == "errors" and (error or attempt):
+        if capture == "all":
             limit = self.options.get("max_response_chars",65536)
             raw = response.get("content")
             call.update(response=self.redact(raw[:limit]) if isinstance(raw,str) else raw,
@@ -75,7 +75,28 @@ class TaskTrace:
         self.data["llm_calls"].append(call)
         self.save()
 
+    @staticmethod
+    def technical_error(error):
+        if not isinstance(error,dict):
+            return error
+        safe = {key:value for key,value in error.items() if key != "details"}
+        if isinstance(error.get("details"),dict):
+            safe["details"] = {key:value for key,value in error["details"].items()
+                               if key in ("lineno","colno","pos","validator","schema_path")}
+        return safe
+
     def save(self):
+        if self.options.get("capture_llm","errors") != "all":
+            # Also strip payloads loaded from an older diagnostic file before resaving.
+            for call in self.data.get("llm_calls",[]):
+                for key in ("response","request","system_prompt","schema"):
+                    call.pop(key,None)
+                call["error"] = self.technical_error(call.get("error"))
+            for issue in self.data.get("issues",[]):
+                if str(issue.get("stage","")).startswith("tag") or issue.get("code","").startswith(("LLM_","REPAIR_")):
+                    safe = self.technical_error(issue)
+                    issue.clear()
+                    issue.update(safe)
         try:
             self.path.parent.mkdir(parents=True,exist_ok=True)
             temporary = self.path.with_suffix(".tmp")
@@ -173,6 +194,14 @@ def explanation(report):
 
 def search_explanation(report):
     """A factual user answer, never model-generated guesses or raw error logs."""
+    execution = report.get("execution",{})
+    if report.get("status") in ("pending","running"):
+        collector,analysis=execution.get("collector",{}),execution.get("analysis",{})
+        state="остановка принята, завершаем начатые операции" if execution.get("stop_requested") else "выполняется"
+        return (f"Поиск #{report['task_id']}: {state}. "
+                f"Collector: {collector.get('state','pending')}, сохранено {collector.get('hh_saved',0)}. "
+                f"Анализ: {analysis.get('state','pending')}, оценено {report['counts']['evaluated_count']}. "
+                f"В цель засчитано: {report['result_count']}. Промежуточные результаты доступны в панели поиска.")
     trace = report.get("diagnostics") or {}
     counts = trace.get("final_counts") or report["counts"]
     metrics = trace.get("metrics", {})
@@ -199,6 +228,7 @@ def search_explanation(report):
                     "LLM_LIMIT":"достигнут бюджет модели", "TIMEOUT":"истекло время поиска",
                     "RESULTS_EXHAUSTED":"цель по числу результатов не достигнута", "CAPTCHA":"HH запросил ручную проверку",
                     "CONTEXT_CHANGED":"изменился поисковый контекст", "INTERRUPTED":"поиск прерван",
+                    "USER_CANCELLED":"поиск остановлен пользователем, сохранённые результаты доступны",
                     "LLM_JSON_INVALID":"модель вернула некорректные данные", "LLM_SCHEMA_INVALID":"модель нарушила формат данных",
                     "AREA_UNSUPPORTED":"регион не удалось выбрать на HH", "LOCATION_CLARIFICATION":"требуется уточнить географию",
                     "PERIOD_CLARIFICATION":"требуется уточнить период", "SOURCE_INCOMPLETE":"часть исходников прочитана не полностью"}

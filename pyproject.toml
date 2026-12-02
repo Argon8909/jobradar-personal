@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jobradar-personal"
-version = "0.1.0"
+version = "0.2.0"
 description = "JobRadar local technical prototype"
 requires-python = ">=3.11"
 dependencies = ["Flask>=3.1,<4", "playwright>=1.50,<2", "jsonschema>=4.23,<5"]
@@ -16,6 +16,7 @@ jobradar = "jobradar.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"jobradar.storage" = ["schema.sql"]
+"jobradar.storage" = ["schema.sql", "execution.sql"]
 "jobradar.tools" = ["definitions.json"]
+"jobradar.search" = ["profession_rules.json"]
 "jobradar.web" = ["templates/*.html", "static/*.css", "static/*.js"]

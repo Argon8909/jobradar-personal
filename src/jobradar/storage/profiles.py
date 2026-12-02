@@ -28,7 +28,7 @@ def profiles(db, user_id):
 
 
 def contexts(db, profile_id):
-    return db.execute("SELECT * FROM search_contexts WHERE profile_id=? ORDER BY id", (profile_id,)).fetchall()
+    return db.execute("SELECT * FROM search_contexts WHERE profile_id=? AND coalesce(status,'active') IN ('','active') ORDER BY id", (profile_id,)).fetchall()
 
 
 def activate(db, session_id, context_id):
@@ -42,7 +42,7 @@ def create_profile(db, user_id, data):
 
 
 def create_context(db, profile_id, name, criteria):
-    return db.execute("INSERT INTO search_contexts(profile_id,title,criteria) VALUES (?,?,?)",
+    return db.execute("INSERT INTO search_contexts(profile_id,title,criteria,status) VALUES (?,?,?,'active')",
                       (profile_id, name, json.dumps(criteria, ensure_ascii=False, allow_nan=False))).lastrowid
 
 

@@ -82,7 +82,7 @@ def load_settings(path: str | Path) -> Settings:
         raise ValueError("results.default_limit cannot exceed results.max_limit")
     if values["web"]["port"] > 65535:
         raise ValueError("web.port must be at most 65535")
-    for section, key in (("llm", "max_tokens"), ("dialogue", "max_llm_calls"),
+    for section, key in (("llm", "max_tokens"), ("dialogue", "max_llm_calls"), ("dialogue", "history_token_budget"),
                          ("search", "max_llm_calls"), ("search", "target_count")):
         value = values[section].get(key)
         if key in values[section] and (type(value) is not int or value <= 0):
@@ -92,7 +92,8 @@ def load_settings(path: str | Path) -> Settings:
     age = values["search"].get("vacancy_max_age_days")
     if age is not None and (type(age) is not int or not 1 <= age <= 36500):
         raise ValueError("search.vacancy_max_age_days must be null or an integer between 1 and 36500")
-    for section,key in (("hh","manual_action_timeout_seconds"),("source","content_timeout_seconds")):
+    for section,key in (("hh","manual_action_timeout_seconds"),("source","content_timeout_seconds"),
+                        ("source","status_check_limit"),("source","status_check_ttl_seconds"),("source","status_check_timeout_seconds")):
         value = values.get(section,{}).get(key)
         if key in values.get(section,{}) and (type(value) is not int or value <= 0):
             raise ValueError(f"{section}.{key} must be a positive integer")

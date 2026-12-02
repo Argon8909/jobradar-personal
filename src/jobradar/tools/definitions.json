@@ -373,10 +373,22 @@
     "type": "function",
     "function": {
       "name": "list_contexts",
-      "description": "Получить поисковые контексты текущего активного профиля.",
+      "description": "Получить собственные контексты с реальными критериями SQLite; по умолчанию активного профиля, в общем диалоге всех профилей. Для всех профилей all_profiles=true; архивные status=archived.",
       "parameters": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "all_profiles": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "archived",
+              "all"
+            ]
+          }
+        },
         "additionalProperties": false
       }
     }
@@ -730,6 +742,138 @@
         "required": [
           "vacancy_id"
         ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_context",
+      "description": "Просмотреть реальные сохранённые критерии, статус и активность конкретного собственного контекста.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "context_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          }
+        },
+        "required": [
+          "context_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "clear_context",
+      "description": "Убрать только выбранные критерии собственного контекста. salary.min — только зарплатный порог; restrictions.publication_period — только период. Остальные условия сохраняются.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "context_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "fields": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 40,
+            "uniqueItems": true,
+            "items": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "target_roles",
+                    "locations",
+                    "work_formats",
+                    "salary",
+                    "experience_level",
+                    "preferences",
+                    "restrictions",
+                    "notes"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "pattern": "^(?:salary\\.(?:min|currency|strict)|(?:preferences|restrictions)\\.[a-z][a-z0-9_]*)$"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "context_id",
+          "fields"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "reset_context",
+      "description": "Полностью сбросить критерии к базовым после отдельного показа последствий и подтверждения. Не удалять профиль, историю, задачи, вакансии, карточки и оценки.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "context_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          }
+        },
+        "required": [
+          "context_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "archive_context",
+      "description": "Архивировать контекст после отдельного подтверждения. Не удалять историю/критерии; все сессии, где он активен, перейдут в общий диалог. При активном поиске запрещено.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "context_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          }
+        },
+        "required": [
+          "context_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "restore_context",
+      "description": "Восстановить собственный архивный контекст, сохранив критерии и историю; не переключать на него автоматически.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "context_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          }
+        },
+        "required": [
+          "context_id"
+        ],
+        "additionalProperties": false
       }
     }
   }

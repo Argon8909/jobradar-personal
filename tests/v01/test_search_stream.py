@@ -48,7 +48,7 @@ class StreamingSearchTests(unittest.TestCase):
         registry = self.orchestrator.agent.dispatcher.registry
         for name in ("search_vacancies","get_search_results","get_vacancy_details"):
             registry.handlers.pop(name)
-        SearchService(self.db,self.settings,self.llm,{"hh":self.source}).register(registry)
+        SearchService(self.db,self.settings,self.llm,{"hh":self.source}).register(registry,background=False)
 
     def tearDown(self):
         self.temp.cleanup()

@@ -1,3 +1,4 @@
-"""JobRadar v0.1 modular monolith, independent of legacy v2.2 modules."""
+"""JobRadar modular application."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
+BUILD_ID = "v0.2-stage5-ui1"

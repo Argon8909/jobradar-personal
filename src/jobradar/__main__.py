@@ -5,12 +5,13 @@ import logging
 import sqlite3
 from pathlib import Path
 
+from . import __version__, BUILD_ID
 from .config import load_settings
 from .storage import Database, SchemaError
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="JobRadar v0.1")
+    parser = argparse.ArgumentParser(description=f"JobRadar {__version__} ({BUILD_ID})")
     parser.add_argument("command", choices=["init-db", "chat", "serve", "hh-login"])
     parser.add_argument("--config", type=Path, default=Path("config/v0.1.json"))
     parser.add_argument("--session", type=int, help="Resume a saved web/CLI session")
@@ -31,6 +32,7 @@ def main() -> int:
         if host not in ("127.0.0.1", "localhost", "::1"):
             parser.exit(1, "Flask v0.1 must listen on a loopback address.\n")
         app = create_app(database, settings)
+        print(f"JobRadar {__version__} · {BUILD_ID} · jobradar serve", flush=True)
         app.run(host=host, port=settings.values["web"]["port"], debug=False, use_reloader=False, threaded=True)
         return 0
     if args.command == "hh-login":
@@ -46,7 +48,7 @@ def main() -> int:
     from .storage.search import recover_interrupted
     recover_interrupted(database)
     orchestrator = Orchestrator(database, settings, session_id=args.session)
-    print(f"JobRadar v0.1 — сессия {orchestrator.session_id}. Для выхода: /exit")
+    print(f"JobRadar {__version__} — сессия {orchestrator.session_id}. Для выхода: /exit")
     while True:
         try:
             message = input("> ").strip()

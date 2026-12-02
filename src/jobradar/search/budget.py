@@ -17,6 +17,8 @@ class TaskBudget:
         self.calls = 0
 
     def check(self):
+        if getattr(self,"guard",None):
+            self.guard()
         if self.clock() >= self.deadline:
             raise SearchStop("TIMEOUT", "Достигнут предел времени поиска.")
 
@@ -24,4 +26,8 @@ class TaskBudget:
         self.check()
         if self.calls >= self.max_calls:
             raise SearchStop("LLM_LIMIT", "Достигнут предел обращений к модели для поиска.")
+        if getattr(self,"admit",None):
+            self.admit()
         self.calls += 1
+        if getattr(self,"on_consume",None):
+            self.on_consume(self.calls)

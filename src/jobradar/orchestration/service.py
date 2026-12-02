@@ -7,6 +7,7 @@ from jobradar.dialogue.agent import DialogueAgent
 from jobradar.llm.client import DeepSeekClient
 from jobradar.profiles import ProfileError, ProfileManager
 from jobradar.events import collect
+from .lock import TurnLock
 
 _guard = threading.Lock()
 _locks = {}
@@ -28,12 +29,18 @@ class Orchestrator:
                                    ToolDispatcher(manager, registry))
         self.session_id = manager.session_id
         with _guard:
-            self.lock = _locks.setdefault((str(database.path), user_id), threading.RLock())
+            self.lock = _locks.setdefault((str(database.path), user_id), TurnLock(database.path.parent / (database.path.name + f".chat-{user_id}.lock")))
 
     def chat(self, message):
         return collect(self.events(message))
 
     def events(self, message):
+        from jobradar.search.control import intercept
+        control=intercept(self.agent.manager,message)
+        if control:
+            if control["task_control"]["outcome"]!="no_active":self.agent._discard_pending=True
+            yield {"event":"answer","data":control}
+            return control
         with self.lock:
             try:
                 return (yield from self.agent.events(message))
