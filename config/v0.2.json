@@ -14,7 +14,8 @@
   },
   "dialogue": {
     "max_tool_calls": 20,
-    "max_llm_calls": 24
+    "max_llm_calls": 24,
+    "history_token_budget": 32768
   },
   "hh": {
     "headless": false,
