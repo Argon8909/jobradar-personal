@@ -49,3 +49,18 @@ Read the applicable release documents, referenced requirements and approved snap
 For each authorized implementation, report the branch and exact commit (if committed), specification revision or snapshot, completed tasks and requirement/AC coverage, changed files, commands and actual test results, defects, limitations and unverified checks. Distinguish evidence independently observed from prior reports. Audit the implementation against the approved specification, not merely the task plan. Do not claim completion where mandatory technical checks have failed or were not run.
 
 Technical completion is not product acceptance. The owner alone accepts a specific commit after all mandatory acceptance criteria, including applicable real integration checks, have passed and residual nonblocking defects are explicitly agreed. Record acceptance only after explicit confirmation. No silent waivers.
+
+## OpenSpec and agent roles
+
+The alternative OpenSpec development branch uses the project-level OpenSpec configuration and installed skills. Existing branch-specific restrictions above remain applicable to their respective branches. In the OpenSpec branch, stabilize the approved baseline; do not assume future features or a proposed technical specification are approved. Use Confluence as the authority, and pinned OpenSpec artifacts as implementation specifications. If approval, source revisions, scope or acceptance criteria cannot be verified, report the blocker.
+
+Before starting a task, identify the role requested by the owner and read the matching instructions:
+- Developer: [docs/agents/developer.md](docs/agents/developer.md)
+- Reviewer: [docs/agents/reviewer.md](docs/agents/reviewer.md)
+- Tester: [docs/agents/tester.md](docs/agents/tester.md)
+
+If the role is not specified and cannot be determined unambiguously, ask before making changes. Audit, exploration and review do not authorize implementation. Role files supplement these shared rules; they cannot override approved requirements or safety restrictions.
+
+For each OpenSpec change: audit and prepare the proposal, design, delta specifications and tasks; obtain owner approval before implementation; Developer implements and reports; Reviewer independently reviews the actual diff and approved specifications; Tester independently checks behavior and records evidence; defects return to Developer and the revised commit is checked again. Reviewer and Tester may be combined in a session separate from Developer. Do not equate role files or a successful validation command with actual independent review. The owner alone accepts a specific verified revision. Archive only after independent review, required testing and explicit owner acceptance. Do not silently waive blocking or mandatory checks.
+
+Write new documentation, OpenSpec artifacts and role reports in Russian. Do not expose secrets or private information in repository artifacts. 
