@@ -1,0 +1,34 @@
+
+schema: spec-driven
+skillsScope: project
+
+context: |
+  Project: JobRadar.
+  Write all documentation and OpenSpec artifacts in Russian.
+  Confluence is the authoritative source of approved requirements.
+  Preserve existing FR, BR and NFR identifiers.
+  Follow approved requirements and technical specifications.
+  Do not introduce unapproved changes to system behavior.
+  Current priority: stabilization of existing functionality.
+
+rules:
+  proposal:
+    - Specify the purpose and scope of the change.
+    - Reference applicable FR, BR and NFR.
+  design:
+    - Describe algorithms, constraints and error handling.
+    - Identify affected components and data structures.
+  specs:
+    - Define expected behavior and acceptance scenarios.
+    - Include negative and boundary scenarios.
+  tasks:
+    - Include implementation and testing tasks.
+    - Include independent code review.
+
+operations:
+  apply:
+    guidance:
+      - Do not implement functionality outside the approved scope.
+  archive:
+    guidance:
+      - Archive only after independent review and acceptance.
