@@ -35,7 +35,7 @@
       "id": "1802256",
       "title": "Database — сообщения и поисковые задачи",
       "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/1802256",
-      "version": 3
+      "version": 4
     },
     {
       "id": "1802274",
@@ -47,7 +47,7 @@
       "id": "2359317",
       "title": "Tool Calling — реестр команд v0.1 и правила доступа",
       "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/2359317",
-      "version": 8
+      "version": 9
     },
     {
       "id": "2490371",
@@ -66,6 +66,86 @@
       "title": "Architecture — задачи, источники и сбои",
       "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/2424869",
       "version": 4
+    },
+    {
+      "id": "7766080",
+      "title": "OpenSpec — Dialogue",
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/7766080",
+      "version": 2
+    },
+    {
+      "id": "1572885",
+      "title": "Реестр функциональных требований MVP JobRadar — FR-001–FR-047",
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/1572885",
+      "version": 22
+    },
+    {
+      "id": "1179665",
+      "title": "Бизнес-правила поиска (Product Discovery)",
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/1179665",
+      "version": 10
+    },
+    {
+      "id": "5963804",
+      "title": "FR-043 — CRUD профилей и поисковых контекстов через диалог",
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/5963804",
+      "version": 4
+    },
+    {
+      "id": "2457601",
+      "title": "Architecture — Tool Calling и контуры LLM",
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/2457601",
+      "version": 4
+    },
+    {
+      "id": "4620289",
+      "title": "Состав и ограничения v0.2 — поисковый алгоритм и фоновая обработка",
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/4620289",
+      "version": 13
+    },
+    {
+      "id": "1605636",
+      "title": "NFR — Логирование, наблюдаемость и интеграция с DevOps-агентом",
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/1605636",
+      "version": 5
+    },
+    {
+      "id": "6946818",
+      "title": "Регламент разработки JobRadar — Spec-Driven Development (SDD)",
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/6946818",
+      "version": 1
+    },
+    {
+      "id": "6946870",
+      "title": "Регламент аудита, тестирования и приёмки JobRadar",
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/6946870",
+      "version": 1
+    },
+    {
+      "id": "7667736",
+      "title": "OpenSpec — регламент разработки",
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/7667736",
+      "version": 2
     }
-  ]
+  ],
+  "changes": {
+    "fix-dialogue-authorization-and-first-search": {
+      "base_commit": "461a363fd37cb1c7c8f4523a38b4adb57b4b505b",
+      "page_ids": [
+        "7766080",
+        "1572885",
+        "1179665",
+        "5963804",
+        "2359317",
+        "2457601",
+        "4620289",
+        "2490371",
+        "1802256",
+        "1605636",
+        "6946818",
+        "6946870",
+        "7667736"
+      ]
+    }
+  }
 }
