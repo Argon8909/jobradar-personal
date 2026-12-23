@@ -1,0 +1,80 @@
+{
+  "change": "auto-apply-browser-search",
+  "status": "draft_for_owner_review",
+  "base_sha": "34b330ec9859eab81038d549b0281bbf8e3fccda",
+  "source_of_truth": "Confluence published revisions",
+  "sources": [
+    {
+      "page_id": "10551297",
+      "title": "Auto Apply v0.1 — состав и ограничения",
+      "version": 1,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/10551297"
+    },
+    {
+      "page_id": "10125415",
+      "title": "FR — Поиск и анализ вакансий",
+      "version": 1,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/10125415"
+    },
+    {
+      "page_id": "10158189",
+      "title": "FR — Авторизация и интеграции с площадками",
+      "version": 2,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/10158189"
+    },
+    {
+      "page_id": "10059940",
+      "title": "FR — Управление откликами",
+      "version": 3,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/10059940"
+    },
+    {
+      "page_id": "1179665",
+      "title": "Бизнес-правила поиска (Product Discovery)",
+      "version": 16,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/1179665"
+    },
+    {
+      "page_id": "3276801",
+      "title": "FR-036 — Модуль визуальной диагностики проблем",
+      "version": 2,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/3276801"
+    },
+    {
+      "page_id": "1605636",
+      "title": "NFR — Логирование, наблюдаемость и интеграция с DevOps-агентом",
+      "version": 6,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/1605636"
+    },
+    {
+      "page_id": "1572885",
+      "title": "Реестр функциональных требований MVP JobRadar — FR-001–FR-078",
+      "version": 29,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/1572885"
+    },
+    {
+      "page_id": "10125632",
+      "title": "NFR — Безопасность и персональные данные",
+      "version": 1,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/10125632"
+    },
+    {
+      "page_id": "10060122",
+      "title": "NFR — Надёжность и отказоустойчивость",
+      "version": 1,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/10060122"
+    },
+    {
+      "page_id": "6946870",
+      "title": "Регламент аудита, тестирования и приёмки JobRadar",
+      "version": 1,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/6946870"
+    },
+    {
+      "page_id": "3670017",
+      "title": "FR-037 — Поэтапная обработка вакансий и накопление общих карточек",
+      "version": 3,
+      "url": "https://arkadijgoncarov.atlassian.net/wiki/spaces/JOBRADAR/pages/3670017"
+    }
+  ]
+}
